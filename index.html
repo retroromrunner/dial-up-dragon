@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>DIAL-UP DRAGON — a BBS door game</title>
+<meta property="og:title" content="Dial-Up Dragon">
+<meta property="og:description" content="A BBS door game. Slay the Red Dragon.">
+<style>
+  :root { --amber: #FFB000; --bg: #000000; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--amber);
+    font-family: "Courier New", Courier, monospace; }
+  body { min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    text-shadow: 0 0 6px rgba(255,176,0,.55); }
+  /* subtle CRT scanlines, still amber-on-black only */
+  body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 1px, transparent 1px 3px); }
+  #app { width: 100%; max-width: 680px; padding: 10px 12px 28px; }
+  /* The play area fills most of the viewport, so taps anywhere on it
+     reach the screen's handlers — short screens (modem, title) must not
+     leave dead tap space below their text. */
+  #screen { min-height: 70vh; }
+  pre { margin: 0; white-space: pre-wrap; word-wrap: break-word; font-size: 14px; line-height: 1.35; }
+  .banner { font-size: clamp(10px, 2.6vw, 15px); line-height: 1.15; text-align: center; }
+  .center { text-align: center; }
+  .dim { opacity: .65; }
+  .big { font-size: 17px; }
+  .hpbar, .xpbar { font-family: monospace; letter-spacing: 0; }
+  button, .btn { display: block; width: 100%; margin: 7px 0; padding: 12px 10px;
+    background: #000; color: var(--amber); border: 2px solid var(--amber);
+    font-family: inherit; font-size: 16px; cursor: pointer; text-align: left;
+    text-shadow: 0 0 6px rgba(255,176,0,.55); border-radius: 0; }
+  button:hover, button:active { background: var(--amber); color: #000; text-shadow: none; }
+  button:disabled { opacity: .35; cursor: default; }
+  button:disabled:hover { background: #000; color: var(--amber); }
+  button .key { display: inline-block; min-width: 26px; font-weight: bold; }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: 1; text-align: center; }
+  input[type=text] { width: 100%; padding: 12px; font-size: 18px; font-family: inherit;
+    background: #000; color: var(--amber); border: 2px solid var(--amber); outline: none;
+    text-transform: uppercase; caret-color: var(--amber); }
+  input[type=text]:focus { box-shadow: 0 0 0 2px rgba(255,176,0,.4); }
+  .box { border: 2px solid var(--amber); padding: 10px 12px; margin: 10px 0; }
+  .topbar { display: flex; justify-content: space-between; align-items: center;
+    font-size: 13px; border-bottom: 1px solid var(--amber); padding-bottom: 6px; margin-bottom: 8px; }
+  .topbar button { width: auto; margin: 0; padding: 4px 10px; font-size: 13px; border-width: 1px; }
+  .log { font-size: 13px; line-height: 1.5; min-height: 90px; }
+  .log p { margin: 2px 0; }
+  .monster { text-align: center; font-size: 14px; line-height: 1.2; margin: 6px 0; }
+  .blink { animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .statgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; font-size: 14px; }
+  .hr { border: 0; border-top: 1px dashed var(--amber); margin: 10px 0; opacity: .6; }
+  .tiny { font-size: 12px; opacity: .7; }
+  .win { color: var(--amber); font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="topbar">
+    <span>DIAL-UP DRAGON &nbsp;·&nbsp; THE DRAGON'S DEN BBS</span>
+    <span><button id="muteBtn" type="button" title="Mute (M)">SOUND: ON</button></span>
+  </div>
+  <div id="screen"></div>
+  <div class="tiny center" style="margin-top:18px">DIAL-UP DRAGON · A BBS DOOR GAME</div>
+</div>
+<script>
+"use strict";
+/* =====================================================================
+   DIAL-UP DRAGON — a LORD-style BBS door game
+   Single file, no assets, no libraries. Amber (#FFB000) on black only.
+   ===================================================================== */
+const $ = s => document.querySelector(s);
+const screen = $('#screen');
+const AMBER = '#FFB000';
+
+/* ---------------- state ---------------- */
+const NEW_CHAR = () => ({
+  handle: '', boon: null,            // 'strong' | 'quick' | 'charming'
+  level: 1, xp: 0, xpNext: 50,
+  hp: 30, maxHp: 30, str: 3, def: 1, cha: 1,
+  gold: 20, day: 1, fights: 12,
+  weapon: { name: 'Rusty Dagger', atk: 1, cost: 0 },
+  armor:  { name: 'Rags', def: 0, cost: 0 },
+  potions: 1, smokes: 0,
+  kills: 0, dragonSlain: false,
+  buffAtk: 0, flirtedToday: false, specialReady: true,
+  lostToDragon: null, // gear the dragon hoards after killing you (returned when you slay it)
+  statPoints: 0, rumorIdx: 0
+});
+let S = NEW_CHAR();
+let combat = null;          // active combat state
+let currentKeys = {};       // key -> function for the current screen
+let muted = false;
+
+/* Item carry cap: at most 3 potions and 3 smoke bombs, however gained. */
+const MAX_CARRY = 3;
+function gainPotion() { if (S.potions >= MAX_CARRY) return false; S.potions++; return true; }
+function gainSmoke() { if (S.smokes >= MAX_CARRY) return false; S.smokes++; return true; }
+
+/* Storage with an in-memory fallback: file:// pages in some browsers
+   (and iOS Files-app views) throw on localStorage, but the board,
+   rivals and scores must still work for the session. */
+const store = {
+  mem: {},
+  get(k) { try { const v = localStorage.getItem(k); return v === null ? (this.mem[k] || null) : v; } catch (e) { return this.mem[k] || null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { this.mem[k] = v; } },
+  remove(k) { try { localStorage.removeItem(k); } catch (e) {} delete this.mem[k]; }
+};
+
+/* ---- autosave: the live hero persists across tab closes / refreshes ----
+   Saved on every screen render (show() calls saveGame), so closing the tab
+   never loses the run. Cleared only when a new hero is started. */
+const SAVE_KEY = 'dialup-dragon-save';
+function saveGame() {
+  if (!S.handle) return; // no hero yet — nothing to save
+  try { store.set(SAVE_KEY, JSON.stringify({ S: S, riddleBag: riddleBag })); } catch (e) {}
+}
+function loadSave() {
+  try {
+    const raw = store.get(SAVE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || !d.S || !d.S.handle) return null;
+    return d;
+  } catch (e) { return null; }
+}
+function clearSave() { store.remove(SAVE_KEY); }
+
+/* ---------------- utils ---------------- */
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function bar(cur, max, w) {
+  const f = clamp(cur / max, 0, 1), n = Math.round(f * w);
+  return '[' + '#'.repeat(n) + '-'.repeat(w - n) + ']';
+}
+function boonName(b) { return b === 'strong' ? 'STRONG' : b === 'quick' ? 'QUICK' : 'CHARMING'; }
+function specialName() {
+  return S.boon === 'strong' ? 'MIGHTY CLEAVE' : S.boon === 'quick' ? 'SHADOW STRIKE' : 'SILVER TONGUE';
+}
+function specialDesc() {
+  return S.boon === 'strong' ? '2.5x damage. Once per fight.'
+       : S.boon === 'quick' ? '2x damage, never misses, you dodge the next regular attack (not telegraphed specials).'
+       : '50% the foe is confused and skips a turn, else 1.5x damage.';
+}
+function dodgeChance() { return 0.05; }
+function score() { return S.level * 100 + S.gold + S.kills * 10 + (S.dragonSlain ? 1000 : 0) + S.day * 25; }
+
+/* ---------------- audio (WebAudio, no files) ---------------- */
+let AC = null;
+function ac() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
+  if (AC && AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function tone(freq, dur, type, vol, delay) {
+  if (muted) return; const c = ac(); if (!c) return;
+  const t = c.currentTime + (delay || 0);
+  const o = c.createOscillator(), g = c.createGain();
+  o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(vol || 0.045, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(c.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function noiseBurst(dur, freq, vol) {
+  if (muted) return; const c = ac(); if (!c) return;
+  const len = Math.floor(c.sampleRate * dur);
+  const buf = c.createBuffer(1, len, c.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = c.createBufferSource(); src.buffer = buf;
+  const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 800;
+  const g = c.createGain(); g.gain.value = vol || 0.12;
+  src.connect(f); f.connect(g); g.connect(c.destination); src.start();
+}
+function sfx(name) {
+  if (muted) return;
+  switch (name) {
+    case 'click': tone(800, 0.04, 'square', 0.03); break;
+    case 'hit':   tone(220, 0.08, 'sawtooth', 0.06); noiseBurst(0.05, 1200, 0.05); break;
+    case 'hurt':  tone(130, 0.16, 'sawtooth', 0.07); break;
+    case 'crit':  tone(180, 0.07, 'square', 0.07); tone(360, 0.1, 'square', 0.07, 0.06); break;
+    case 'coin':  tone(950, 0.06, 'square', 0.05); tone(1420, 0.1, 'square', 0.05, 0.07); break;
+    case 'potion':tone(500, 0.08, 'sine', 0.06); tone(750, 0.12, 'sine', 0.06, 0.09); break;
+    case 'levelup': [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.12, 'square', 0.05, i * 0.09)); break;
+    case 'death': [400, 320, 240, 140].forEach((f, i) => tone(f, 0.16, 'sawtooth', 0.06, i * 0.12)); break;
+    case 'flee':  [600, 450, 300].forEach((f, i) => tone(f, 0.07, 'square', 0.04, i * 0.06)); break;
+    case 'win':   [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.16, 'square', 0.05, i * 0.1)); break;
+    case 'roar':  noiseBurst(0.7, 500, 0.16); tone(70, 0.6, 'sawtooth', 0.09); tone(55, 0.7, 'sawtooth', 0.08, 0.1); break;
+    case 'dial':  [1200, 900, 1400, 700, 1600, 1000].forEach((f, i) => tone(f, 0.07, 'square', 0.04, i * 0.09));
+                  noiseBurst(0.25, 2500, 0.05); noiseBurst(0.3, 1800, 0.05); break;
+    case 'event': tone(660, 0.08, 'sine', 0.05); tone(880, 0.1, 'sine', 0.05, 0.08); break;
+    case 'buy':   tone(700, 0.05, 'square', 0.05); tone(1050, 0.08, 'square', 0.05, 0.05); break;
+    case 'error': tone(160, 0.12, 'square', 0.06); break;
+  }
+}
+function setMute(m) { muted = m; $('#muteBtn').textContent = muted ? 'SOUND: OFF' : 'SOUND: ON'; }
+$('#muteBtn').addEventListener('click', () => { setMute(!muted); if (!muted) sfx('click'); });
+
+/* ---------------- screen plumbing ---------------- */
+let btnActions = {}, pendingActions = {};
+function show(html) { screen.innerHTML = html; btnActions = pendingActions; pendingActions = {}; window.scrollTo(0, 0); saveGame(); }
+function btn(key, label, fn, disabled) {
+  if (fn) pendingActions[key] = { fn: fn, disabled: !!disabled };
+  return '<button type="button" data-k="' + key + '"' + (disabled ? ' disabled' : '') + '><span class="key">' + key + '</span> ' + label + '</button>';
+}
+function bindKeys(map) { currentKeys = map || {}; }
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[data-k]');
+  if (!b || b.disabled) return;
+  const a = btnActions[b.dataset.k];
+  if (a && !a.disabled) { sfx('click'); a.fn(); return; }
+  if (currentKeys[b.dataset.k]) { sfx('click'); currentKeys[b.dataset.k](); }
+});
+document.addEventListener('keydown', e => {
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+    if (e.key === 'Enter' && currentKeys['Enter']) { e.preventDefault(); currentKeys['Enter'](); }
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (k === 'm' && !e.metaKey && !e.ctrlKey) { setMute(!muted); return; }
+  const a = btnActions[k];
+  if (a && !a.disabled) { e.preventDefault(); sfx('click'); a.fn(); return; }
+  if (currentKeys[k]) { e.preventDefault(); sfx('click'); currentKeys[k](); }
+  else if (currentKeys['any']) { currentKeys['any'](); }
+});
+function statsLine() {
+  return 'LV ' + S.level + '  HP ' + S.hp + '/' + S.maxHp + '  GOLD ' + S.gold +
+    '  DAY ' + S.day + '  FOREST FIGHTS ' + S.fights +
+    '  KILLS ' + S.kills + (S.dragonSlain ? '  [DRAGON SLAIN]' : '');
+}
+function statBlock() {
+  return '<div class="box statgrid">' +
+    '<div>HANDLE: ' + esc(S.handle) + '</div><div>BOON: ' + boonName(S.boon) + '</div>' +
+    '<div>LEVEL: ' + S.level + ' (XP ' + S.xp + '/' + S.xpNext + ')</div><div>GOLD: ' + S.gold + '</div>' +
+    '<div>STR ' + S.str + ' (dmg +' + S.str + ')</div><div>DEF ' + S.def + ' (block ' + S.def + ')</div>' +
+    '<div>CHA ' + S.cha + ' (tavern luck)</div><div>HP: ' + bar(S.hp, S.maxHp, 14) + ' ' + S.hp + '/' + S.maxHp + '</div>' +
+    '<div>WEAPON: ' + S.weapon.name + ' (+' + S.weapon.atk + ')</div><div>ARMOR: ' + S.armor.name + ' (+' + S.armor.def + ')</div>' +
+    '<div>POTIONS: ' + S.potions + ' (heal 30)</div><div>SMOKE BOMBS: ' + S.smokes + ' (free flee)</div>' +
+    '<div>SPECIAL: ' + (S.specialReady ? 'READY' : 'SPENT — rest at the tavern') + '</div><div>DAY: ' + S.day + ' · FIGHTS LEFT: ' + S.fights + '</div>' +
+    '</div>';
+}
+/* ---------------- title + modem ---------------- */
+const TITLE_ART = [
+' ____ ___    _    _          _   _ ____  ',
+'|  _ \\_ _|  / \\  | |        | | | |  _ \\ ',
+'| | | | |  / _ \\ | |   _____| | | | |_) |',
+'| |_| | | / ___ \\| |__|_____| |_| |  __/ ',
+'|____/___/_/   \\_\\_____|     \\___/|_|    ',
+'',
+' ____  ____      _    ____  ___  _   _ ',
+'|  _ \\|  _ \\    / \\  / ___|/ _ \\| \\ | |',
+'| | | | |_) |  / _ \\| |  _| | | |  \\| |',
+'| |_| |  _ <  / ___ \\ |_| | |_| | |\\  |',
+'|____/|_| \\_\\/_/   \\_\\____|\\___/|_| \\_|',
+].join('\n');
+
+const DRAGON_ART = [
+'                 __     __',
+'                /  \\~~~/  \\',
+'          ,----(     ..    )',
+'         /      \\__     __/',
+'        /|         (\\  |("',
+'       ^ \\        /___/',
+'  _   ___ \\___    |',
+' (_____\\   \\   |  |',
+'          \\  /   /',
+'           \\/___/'
+].join('\n');
+
+function titleScreen() {
+  modemStarted = false;
+  let best = '';
+  try {
+    const hs = JSON.parse(store.get('dialup-dragon-hiscores') || '[]');
+    if (hs.length) best = '\n  BEST RUN: ' + esc(hs[0].handle) + ' — ' + hs[0].score + ' PTS' + (hs[0].dragon ? ' (DRAGON SLAIN!)' : '');
+  } catch (e) {}
+  const saved = loadSave();
+  if (saved) {
+    show(
+      '<pre class="banner">' + TITLE_ART + '</pre>' +
+      '<pre class="center">\n  A BBS DOOR GAME · 1994 ·\n  SLAY THE RED DRAGON\n' + best + '</pre>' +
+      '<div class="box center big">WELCOME TO <b>THE DRAGON\'S DEN BBS</b><br>' +
+      '<span class="dim">2400 BAUD · NO CARRIER · ALL AMBER, ALL THE TIME</span></div>' +
+      '<div class="box center">A SAVED HERO IS WAITING:<br><b>' + esc(saved.S.handle) + '</b> — DAY ' + saved.S.day + ', LEVEL ' + saved.S.level +
+      (saved.S.dragonSlain ? ' · DRAGON SLAIN' : '') + '</div>' +
+      btn('1', 'CONTINUE — ' + esc(saved.S.handle) + ' (Day ' + saved.S.day + ', Level ' + saved.S.level + ')', continueGame) +
+      btn('2', 'NEW GAME — start a fresh hero (the old one retires as a rival)', newGameConfirm) +
+      '<p class="center tiny">PRESS ANY KEY TO CONTINUE · M = MUTE · EVERYTHING IS ALSO CLICKABLE</p>'
+    );
+    bindKeys({ any: continueGame, enter: continueGame, '1': continueGame, '2': newGameConfirm });
+    return;
+  }
+  bindKeys({ any: startModem, enter: startModem });
+  show(
+    '<pre class="banner">' + TITLE_ART + '</pre>' +
+    '<pre class="center">\n  A BBS DOOR GAME · 1994 ·\n  SLAY THE RED DRAGON\n' + best + '</pre>' +
+    '<div class="box center big">WELCOME TO <b>THE DRAGON\'S DEN BBS</b><br>' +
+    '<span class="dim">2400 BAUD · NO CARRIER · ALL AMBER, ALL THE TIME</span></div>' +
+    '<div class="center"><span class="blink">— PRESS ANY KEY OR TAP TO LOG IN —</span></div>' +
+    '<p class="center tiny">KEYS: NUMBERS / LETTERS TO CHOOSE · M = MUTE · EVERYTHING IS ALSO CLICKABLE</p>'
+  );
+  // Tap support: the title screen has no buttons, so the document-level
+  // button click handler can't start the game — a tap must start it too.
+  // (This was the iOS bug: taps did nothing because only keys were bound.)
+  const go = () => startModem();
+  $('#screen').addEventListener('click', go, { once: true });
+  $('#screen').addEventListener('touchstart', go, { once: true, passive: true });
+}
+
+/* Resume the saved hero exactly where they left off — straight to the
+   tavern, no modem sequence, no new character. */
+function continueGame() {
+  const saved = loadSave();
+  if (!saved) { titleScreen(); return; }
+  S = Object.assign(NEW_CHAR(), saved.S || {});
+  if (Array.isArray(saved.riddleBag)) riddleBag = saved.riddleBag.filter(i => i >= 0 && i < RIDDLES.length);
+  sfx('levelup');
+  hubScreen('Welcome back, ' + S.handle + '. Day ' + S.day + '. The forest missed you. (Probably.)');
+}
+/* New Game retires the old hero — confirm first, so a stray tap can't retire
+   a hero by accident. They stay on the leaderboard and may step out of the
+   forest one day as a rival. */
+function newGameConfirm() {
+  const saved = loadSave();
+  const who = saved ? esc(saved.S.handle) + ' (Day ' + saved.S.day + ', Level ' + saved.S.level + ')' : 'your saved hero';
+  show('<pre class="center big">START A NEW HERO?</pre>' +
+    '<p class="center">' + who + ' retires as a legend.<br>They stay on the leaderboard — and may step out of the forest one day as a rival to duel you.</p>' +
+    btn('1', 'YES — RETIRE AND START FRESH', () => { clearSave(); S = NEW_CHAR(); riddleBag = []; modemStarted = false; startModem(); }) +
+    btn('2', 'NO — KEEP MY HERO', () => titleScreen()));
+  bindKeys({ '1': () => { clearSave(); S = NEW_CHAR(); riddleBag = []; modemStarted = false; startModem(); }, '2': () => titleScreen() });
+}
+
+let modemStarted = false;
+const MODEM_LINES = [
+  'ATDT 555-0134',
+  'DIALING...',
+  'RING... RING...',
+  'CONNECT 14400',
+  'CARRIER DETECTED',
+  'NEGOTIATING PROTOCOL...',
+  'WELCOME TO THE DRAGON\'S DEN BBS',
+  'SYSOP: "NO PIRATED DOORS. NO FLAMING THE SYSOP."',
+  'LAST CALLER: A KNIGHT WHO NEVER LOGGED OFF'
+];
+function startModem() {
+  if (modemStarted) return;
+  modemStarted = true;
+  bindKeys({});
+  sfx('dial');
+  let i = 0;
+  show('<pre id="modem" class="big"></pre><p class="center tiny">PRESS ANY KEY TO SKIP</p>');
+  const pre = $('#modem');
+  let done = false;
+  const skip = () => { if (done) return; done = true; clearInterval(iv); createScreen(); };
+  const iv = setInterval(() => {
+    if (i >= MODEM_LINES.length) { clearInterval(iv); done = true; setTimeout(createScreen, 450); return; }
+    pre.textContent += MODEM_LINES[i++] + '\n';
+    tone(900 + Math.random() * 500, 0.05, 'square', 0.03);
+  }, 260);
+  bindKeys({ any: skip });
+  $('#screen').addEventListener('click', skip, { once: true });
+}
+
+/* ---------------- character creation ---------------- */
+function createScreen() {
+  show(
+    '<pre class="center big">NEW CALLER REGISTRATION</pre>' +
+    '<p>The SYSOP squints at you through the static. "New blood, huh?<br>Pick a handle. Make it a good one. The leaderboard remembers."</p>' +
+    '<p>YOUR HANDLE:</p>' +
+    '<input type="text" id="handle" maxlength="14" placeholder="e.g. MODEM_MARAUDER" autocomplete="off">' +
+    '<p style="margin-top:14px">CHOOSE YOUR BOON (this shapes your Special move):</p>' +
+    btn('1', 'STRONG — +2 STR. Special: MIGHTY CLEAVE (2.5x damage).', () => pickBoon('strong')) +
+    btn('2', 'QUICK — Special: SHADOW STRIKE (2x, never misses, dodge the next regular attack).', () => pickBoon('quick')) +
+    btn('3', 'CHARMING — +2 CHA. Special: SILVER TONGUE (confuse foe).', () => pickBoon('charming')) +
+    '<p class="tiny">TIP: Strong hits hardest, Quick strikes from the dark, Charming talks its way out of trouble (and into free drinks).</p>'
+  );
+  bindKeys({
+    '1': () => pickBoon('strong'), '2': () => pickBoon('quick'), '3': () => pickBoon('charming'),
+    'Enter': () => pickBoon(currentBoonPick || 'strong')
+  });
+  let currentBoonPick = null;
+  window._pickBoon = null;
+  // keep Enter on the input from double-firing: input handler above calls currentKeys['Enter']
+  const input = $('#handle');
+  input.focus();
+  // highlight selection via keys 1-3 then Enter: store pick on the fly
+  const origPick = pickBoon;
+  function pickBoon(b) {
+    const h = (input.value || '').trim().toUpperCase() || 'ANON_' + rnd(100, 999);
+    S.handle = h.slice(0, 14);
+    S.boon = b;
+    if (b === 'strong') { S.str += 2; }
+    if (b === 'quick') { /* no passive bonus — edge is Shadow Strike */ }
+    if (b === 'charming') { S.cha += 2; }
+    sfx('levelup');
+    hubScreen('Welcome, ' + S.handle + '. The SYSOP nods approvingly. "Try not to die on day one."');
+  }
+}
+/* ---------------- rival callers (fake multiplayer, single-player only) ----------------
+   The BBS has other callers. They are not real people — they are a local
+   roster whose scores drift a little each game-day, so the board moves. */
+const RIVAL_SEED = [
+  { handle: 'NIGHTHAWK',      score: 720, level: 5, special: 'cleave' },
+  { handle: 'MODEM_MARAUDER', score: 610, level: 4, special: 'strike' },
+  { handle: 'SYSOP_SUE',      score: 880, level: 6, special: 'tongue' },
+  { handle: 'BAUD_BANDIT',    score: 340, level: 3, special: 'cleave' },
+  { handle: 'PHOSPHOR_PETE',  score: 210, level: 2, special: 'strike' },
+  { handle: 'DIAL_TONE_DAN',  score: 450, level: 3, special: 'tongue' },
+  { handle: 'ANSI_ANNIE',     score: 520, level: 4, special: 'cleave' },
+  { handle: 'CARRIER_CASSIE', score: 150, level: 1, special: 'strike' }
+];
+function loadRivals() {
+  try {
+    const raw = store.get('dialup-dragon-rivals');
+    if (raw) { const r = JSON.parse(raw); if (Array.isArray(r) && r.length) return r; }
+  } catch (e) {}
+  const seed = RIVAL_SEED.map(r => ({ handle: r.handle, score: r.score, level: r.level, special: r.special }));
+  store.set('dialup-dragon-rivals', JSON.stringify(seed));
+  return seed;
+}
+function saveRivals(list) { store.set('dialup-dragon-rivals', JSON.stringify(list)); }
+/* Rivals "play" between the player's days: scores drift, levels wobble. */
+function shiftRivals() {
+  const rivals = loadRivals();
+  rivals.forEach(r => {
+    r.score = Math.max(50, r.score + rnd(-30, 80));
+    if (Math.random() < 0.25) r.level = clamp(r.level + (Math.random() < 0.5 ? 1 : -1), 1, 8);
+  });
+  saveRivals(rivals);
+  return rivals;
+}
+function combinedBoard() {
+  // [YOU] marks ONLY the currently live hero (the one Continue would resume).
+  // Retired past heroes are [RIVAL] now — they live on as duel opponents, not as you.
+  const live = loadSave();
+  const liveHandle = live && live.S ? live.S.handle : null;
+  const mine = loadScores().map(r => {
+    const isLive = !!liveHandle && r.handle === liveHandle;
+    return { handle: r.handle, score: r.score, day: r.day, dragon: r.dragon, mine: isLive, rival: !isLive };
+  });
+  const rivals = loadRivals().map(r => ({ handle: r.handle, score: r.score, day: 1, dragon: false, rival: true }));
+  return mine.concat(rivals).sort((a, b) => b.score - a.score).slice(0, 8);
+}
+function boardRows(list) {
+  return list.map((r, i) => (i + 1) + '. ' + esc(r.handle) + ' — ' + r.score + ' pts' +
+    (r.mine ? ' (day ' + r.day + ')' : '') + (r.mine ? ' [YOU]' : '') + (r.rival ? ' [RIVAL]' : '') +
+    (r.dragon ? ' [DRAGON SLAIN]' : '')).join('\n');
+}
+const RIVAL_TAUNTS = [
+  '"You fight like my grandmother\'s fax machine!"',
+  '"I\'ve got three dragons on my wall. Okay, one. Okay, a poster."',
+  '"The SYSOP likes me best. He told me. In a dream."',
+  '"I was slaying rats while you were still learning to dial."',
+  '"Careful, hero. The board remembers cowards too."',
+  '"My modem is faster than yours. My sword is faster still."'
+];
+const RIVAL_ART = [
+'      /\\',
+'     /  \\',
+'    | o  o |',
+'    |  __  |',
+'     \\|  |/',
+'      |  |',
+'     _|  |_',
+'    /      \\'
+].join('\n');
+
+/* ---- rival specials + gear (fixes #2 and #5) ----
+   Rivals use the same three Specials as the player (same names, same rules),
+   telegraphed the turn before like the dragon's fire breath. Their damage
+   comes from real shop-tier gear: WEAPONS/ARMORS matched to their level,
+   so a duel runs on the same math as the rest of the game. */
+const SPECIAL_NAMES = { cleave: 'MIGHTY CLEAVE', strike: 'SHADOW STRIKE', tongue: 'SILVER TONGUE' };
+const RIVAL_SPECIALS = ['cleave', 'strike', 'tongue'];
+function specialForHandle(handle) { let h = 0; for (let i = 0; i < handle.length; i++) h = (h * 31 + handle.charCodeAt(i)) >>> 0; return RIVAL_SPECIALS[h % 3]; }
+function boonSpecial(boon) { return boon === 'strong' ? 'cleave' : boon === 'quick' ? 'strike' : 'tongue'; }
+function gearForLevel(lvl) {
+  if (lvl >= 6) return { weapon: WEAPONS[2], armor: ARMORS[2] }; // Dragonslayer, Plate
+  if (lvl >= 4) return { weapon: WEAPONS[1], armor: ARMORS[1] }; // Battle Axe, Chainmail
+  if (lvl >= 2) return { weapon: WEAPONS[0], armor: ARMORS[0] }; // Short Sword, Leather
+  return { weapon: { name: 'Rusty Dagger', atk: 1, cost: 0 }, armor: { name: 'Rags', def: 0, cost: 0 } };
+}
+/* A rival's current gear: their own gear (recorded gear for past heroes,
+   level tier otherwise), with a stolen item overriding its slot — a rival
+   who took your sword wields your sword. */
+function rivalGear(spec) {
+  const base = (spec.weapon && spec.armor)
+    ? { weapon: Object.assign({}, spec.weapon), armor: Object.assign({}, spec.armor) }
+    : gearForLevel(spec.level);
+  const gear = { weapon: Object.assign({}, base.weapon), armor: Object.assign({}, base.armor) };
+  if (spec.stolen) {
+    if (spec.stolen.kind === 'weapon') gear.weapon = { name: spec.stolen.name, atk: spec.stolen.atk, cost: 0 };
+    else gear.armor = { name: spec.stolen.name, def: spec.stolen.def, cost: 0 };
+  }
+  return gear;
+}
+/* Where a rival's record lives: fixed rivals in 'dialup-dragon-rivals',
+   past heroes in the hiscores. Returns { entry, save } or null. */
+function rivalRecord(spec) {
+  if (spec.isPastHero) {
+    const hs = loadScores();
+    const h = hs.find(x => x.handle === spec.handle);
+    if (!h) return null;
+    return { entry: h, save: () => store.set('dialup-dragon-hiscores', JSON.stringify(hs.slice(0, 5))) };
+  }
+  const rivals = loadRivals();
+  const r = rivals.find(x => x.handle === spec.handle);
+  if (!r) return null;
+  return { entry: r, save: () => saveRivals(rivals) };
+}
+/* Rival item stock: potions by level (0-2), one smoke bomb from level 4.
+   Past heroes use the counts they actually had when recorded, if stored. */
+function rivalItems(spec) {
+  const lvl = clamp(spec.level, 1, 8);
+  return {
+    potions: (typeof spec.potions === 'number') ? spec.potions : (lvl >= 5 ? 2 : lvl >= 3 ? 1 : 0),
+    smokes: (typeof spec.smokes === 'number') ? spec.smokes : (lvl >= 4 ? 1 : 0)
+  };
+}
+/* Past heroes: the player's own old characters, recorded in the hiscores.
+   They can show up in the forest and duel you with the gear they had. */
+function pastHeroPool() {
+  const seen = {};
+  const pool = [];
+  loadScores().forEach(h => {
+    if (!h.handle || h.handle === S.handle || seen[h.handle]) return;
+    seen[h.handle] = true;
+    const level = h.level || clamp(Math.max(1, Math.round((h.score || 100) / 150)), 1, 8);
+    pool.push({ handle: h.handle, level: level, weapon: h.weapon || null, armor: h.armor || null, potions: h.potions, smokes: h.smokes,
+      special: h.boon ? boonSpecial(h.boon) : specialForHandle(h.handle), isPastHero: true, score: h.score, stolen: h.stolen || null });
+  });
+  return pool;
+}
+
+/* ---------------- hub (tavern main menu) ---------------- */
+function hubScreen(msg) {
+  const dragonOk = S.level >= 5;
+  show(
+    '<pre class="center">' + statsLine() + '</pre>' +
+    statBlock() +
+    '<div class="box"><b>— TOP CALLERS —</b><pre>' + boardRows(combinedBoard().slice(0, 3)) + '</pre></div>' +
+    (msg ? '<p class="center">' + msg + '</p>' : '') +
+    '<p class="center dim">— THE DRAGON\'S DEN TAVERN —<br>The barkeep polishes a glass. Somewhere, a modem screeches.</p>' +
+    btn('1', 'ENTER THE FOREST  (' + S.fights + ' fights left today)', () => enterForest(), S.fights <= 0) +
+    btn('2', 'THE TAVERN — heal, drink, flirt, rumors', () => tavernScreen()) +
+    btn('3', 'THE SHOP — weapons, armor, potions', () => shopScreen()) +
+    btn('4', 'THE DRAGON\'S LAIR ' + (S.dragonSlain ? '— SLAIN! The lair is empty.' : dragonOk ? '— THE RED DRAGON AWAITS' : '— LOCKED (reach level 5)'), () => dragonGate(), S.dragonSlain) +
+    btn('5', 'LOG OFF — end the day, see your score', () => logoffScreen())
+  );
+  bindKeys({ '1': () => enterForest(), '2': tavernScreen, '3': shopScreen, '4': dragonGate, '5': logoffScreen });
+}
+
+/* ---------------- forest + enemies ---------------- */
+const ARTS = {
+  rat: ['   (\\__/)', '   (o^.^o)', '   (")_(")'].join('\n'),
+  goblin: ['    /\\ /\\', '   ( o.o )', '   /|   |\\', '    |___|'].join('\n'),
+  mimic: ['   _________', '  | [][][] |', '  |  o   o |', '  |__\\___/_|'].join('\n'),
+  orc: ['   \\|||/', '   ( o_o )', '   /|___|\\', '    |   |'].join('\n'),
+  witch: ['     /\\', '    ( o.o )', '   /|     |\\', '    |  |  |', '   _|  |_'].join('\n'),
+  knight: ['    _____', '   | o o |', '   |__^__|', '   /|___|\\', '  _|     |_'].join('\n'),
+  troll: ['   (  .  )', '  (   _   )', '   |     |', '  /|     |\\', '   |_____|'].join('\n'),
+  dragon: DRAGON_ART
+};
+const ENEMIES = [
+  { name: 'Sewer Rat',       hp: 8,  atk: 2,  xp: 8,  gold: [3, 7],   art: ARTS.rat,    minLvl: 1 },
+  { name: 'Goblin Grifter',  hp: 14, atk: 4,  xp: 12, gold: [6, 12],  art: ARTS.goblin, minLvl: 1 },
+  { name: 'Mimic Chest',     hp: 18, atk: 5,  xp: 15, gold: [15, 30], art: ARTS.mimic,  minLvl: 2 },
+  { name: 'Orc Brute',       hp: 22, atk: 6,  xp: 18, gold: [8, 16],  art: ARTS.orc,    minLvl: 2 },
+  { name: 'Forest Witch',    hp: 20, atk: 7,  xp: 22, gold: [10, 18], art: ARTS.witch,  minLvl: 3, special: 'curse' },
+  { name: 'Dark Knight',     hp: 30, atk: 8,  xp: 25, gold: [12, 22], art: ARTS.knight, minLvl: 3, special: 'bash' },
+  { name: 'Cave Troll',      hp: 42, atk: 10, xp: 35, gold: [15, 28], art: ARTS.troll,  minLvl: 4, special: 'regen' }
+];
+const DRAGON = { name: 'THE RED DRAGON', hp: 200, atk: 20, xp: 150, gold: [150, 250], art: ARTS.dragon, minLvl: 5, special: 'fire', fire: 44, isDragon: true };
+
+function enterForest() {
+  if (S.fights <= 0) { hubScreen('No fights left today. The forest is closed. Log off and come back tomorrow.'); return; }
+  S.fights--;
+  const pool = ENEMIES.filter(e => e.minLvl <= S.level);
+  const base = pool[rnd(0, pool.length - 1)];
+  const e = Object.assign({}, base);
+  e.hp += (S.level - 1) * 2; e.atk += Math.floor((S.level - 1) / 2);
+  startFight(e, false);
+}
+
+/* ---------------- combat ---------------- */
+function startFight(enemy, isDragon) {
+  combat = { enemy, ehp: enemy.hp, emax: enemy.hp, turn: 0,
+             log: [], isDragon, isRival: !!enemy.isRival, bracing: false, dodgeNext: false, curse: 0, telegraph: false,
+             rivalPotionCd: 0, rivalFled: false };
+  combat.log.push(isDragon ? 'The ground shakes. THE RED DRAGON unfolds its wings.' : 'A wild ' + enemy.name.toUpperCase() + ' appears!');
+  if (isDragon) sfx('roar');
+  renderCombat();
+}
+function clog(msg) { combat.log.push(msg); if (combat.log.length > 7) combat.log.shift(); }
+function renderCombat() {
+  const c = combat, e = c.enemy;
+  const opts = [];
+  opts.push(btn('1', 'ATTACK — ' + S.weapon.name + ' (+' + (S.weapon.atk + S.str + S.buffAtk) + ' dmg)', () => playerAttack()));
+  opts.push(btn('2', S.specialReady ? 'SPECIAL — ' + specialName() : 'SPECIAL — USED (REST AT THE TAVERN TO RECHARGE)', () => playerSpecial(), !S.specialReady));
+  opts.push(btn('3', 'USE ITEM — potion (' + S.potions + ') / smoke (' + S.smokes + ')', () => itemMenu()));
+  opts.push(btn('4', 'BRACE — halve the next hit you take', () => playerBrace()));
+  if (c.isDragon) opts.push(btn('5', 'FLEE — there is no running from the Red Dragon.', () => {}, true));
+  else opts.push(btn('5', 'FLEE — 60% to escape' + (S.boon === 'quick' ? ' (80% — you are Quick)' : ''), () => playerFlee()));
+  show(
+    '<pre class="center">' + statsLine() + '</pre>' +
+    '<div class="monster"><pre>' + e.art + '</pre><b>' + e.name.toUpperCase() + '</b>' +
+    (e.isRival ? '<br><span class="tiny">' + esc(e.weaponName) + ' · ' + esc(e.armorName) + ' · ' + SPECIAL_NAMES[e.special] + ' · Potions: ' + e.potions + (e.smokes ? ' · Smoke: ' + e.smokes : '') + '</span>' : '') + '<br>' +
+    'HP ' + bar(c.ehp, c.emax, 16) + ' ' + c.ehp + '/' + c.emax + '</div>' +
+    '<div class="box"><b>YOU</b> — HP ' + bar(S.hp, S.maxHp, 16) + ' ' + S.hp + '/' + S.maxHp +
+    (S.buffAtk ? ' · LIQUID COURAGE +' + S.buffAtk + ' ATK' : '') + (c.curse ? ' · CURSED -' + c.curse + ' ATK' : '') + '</div>' +
+    '<div class="log box">' + c.log.map(l => '<p>&gt; ' + esc(l) + '</p>').join('') + '</div>' +
+    opts.join('') +
+    '<p class="tiny center">1-5 choose · M mute</p>'
+  );
+  bindKeys({ '1': () => playerAttack(), '2': () => playerSpecial(), '3': () => itemMenu(),
+             '4': () => playerBrace(), '5': () => (c.isDragon ? null : playerFlee()) });
+}
+function playerDmgBase() { return Math.max(1, S.weapon.atk + S.str + S.buffAtk - (combat.curse || 0) - ((combat.enemy && combat.enemy.armorDef) || 0)); }
+/* A rival's SILVER TONGUE can leave the player confused: their next action
+   is wasted arguing with a tree, and the rival gets a free turn. */
+function confusedWaste() {
+  const c = combat;
+  if (!c || !c.playerSkips) return false;
+  c.playerSkips = false;
+  clog('You are still confused — you spend your turn arguing with a tree!');
+  sfx('error');
+  afterPlayerAction();
+  return true;
+}
+function playerAttack() {
+  if (confusedWaste()) return;
+  const c = combat;
+  let dmg = playerDmgBase() + rnd(0, 3);
+  const crit = Math.random() < 0.15;
+  if (crit) dmg *= 2;
+  c.ehp -= dmg;
+  clog(crit ? 'CRITICAL HIT! You deal ' + dmg + ' damage!' : 'You hit the ' + c.enemy.name + ' for ' + dmg + '.');
+  sfx(crit ? 'crit' : 'hit');
+  afterPlayerAction();
+}
+function playerSpecial() {
+  if (confusedWaste()) return;
+  const c = combat;
+  if (!S.specialReady) return;
+  S.specialReady = false; // once per rest — tavern Rest or a new day recharges it
+  if (S.boon === 'strong') {
+    const dmg = Math.round(playerDmgBase() * 2.5) + rnd(0, 3);
+    c.ehp -= dmg; clog('MIGHTY CLEAVE! You deal ' + dmg + ' damage!'); sfx('crit');
+  } else if (S.boon === 'quick') {
+    const dmg = playerDmgBase() * 2 + rnd(0, 2);
+    c.ehp -= dmg; c.dodgeNext = true;
+    clog('SHADOW STRIKE! ' + dmg + ' damage — and you vanish into the dark. You will dodge the next regular attack — telegraphed specials still land.'); sfx('crit');
+  } else {
+    if (Math.random() < 0.5) {
+      const dmg = Math.round(playerDmgBase() * 1.5);
+      c.ehp -= dmg; c.enemySkips = true;
+      clog('SILVER TONGUE! You convince the ' + c.enemy.name + ' that its mother was a hamster. It stands there, wounded and confused (' + dmg + ' dmg). It will skip its turn!');
+      sfx('crit');
+    } else {
+      const dmg = Math.round(playerDmgBase() * 1.5);
+      c.ehp -= dmg;
+      clog('SILVER TONGUE! The ' + c.enemy.name + ' is not impressed, but your wit still stings (' + dmg + ' dmg).'); sfx('hit');
+    }
+  }
+  afterPlayerAction();
+}
+function playerBrace() {
+  if (confusedWaste()) return;
+  combat.bracing = true;
+  clog('You brace yourself, shield up, knees bent. Whatever comes next, it will hurt less.');
+  sfx('click');
+  afterPlayerAction(true);
+}
+function itemMenu() {
+  const c = combat;
+  show(
+    '<pre class="center">' + statsLine() + '</pre>' +
+    '<div class="monster"><pre>' + c.enemy.art + '</pre><b>' + c.enemy.name.toUpperCase() + '</b> — HP ' + c.ehp + '/' + c.emax + '</div>' +
+    '<p class="center">USE AN ITEM (uses your turn):</p>' +
+    btn('1', 'HEALING POTION — restore 30 HP (' + S.potions + ' left)', () => usePotion(), S.potions <= 0) +
+    btn('2', 'SMOKE BOMB — escape instantly (' + S.smokes + ' left)' + (c.isDragon ? ' — the dragon will see through it!' : ''), () => useSmoke(), S.smokes <= 0) +
+    btn('3', 'BACK TO THE FIGHT', () => renderCombat())
+  );
+  bindKeys({ '1': () => usePotion(), '2': () => useSmoke(), '3': () => renderCombat() });
+}
+function usePotion() {
+  if (confusedWaste()) return;
+  if (S.potions <= 0) return;
+  S.potions--; const heal = Math.min(30, S.maxHp - S.hp); S.hp += heal;
+  clog('You chug a potion. +' + heal + ' HP. Tastes like cough syrup and glory.');
+  sfx('potion');
+  afterPlayerAction(true);
+}
+function useSmoke() {
+  if (confusedWaste()) return;
+  if (S.smokes <= 0) return;
+  S.smokes--;
+  if (combat.isDragon) {
+    clog('You hurl a smoke bomb! The dragon sniffs once and laughs. "CUTE." The smoke does nothing.');
+    sfx('error');
+    afterPlayerAction(true);
+    return;
+  }
+  if (combat.isRival) {
+    clog('POOF! A smoke bomb! You vanish into the night. The rival will tell everyone you ran. (They are right.)');
+  } else {
+    clog('POOF! A smoke bomb! You vanish into the night. The ' + combat.enemy.name + ' is left fighting a bush.');
+  }
+  sfx('flee');
+  endFightCleanup();
+  const fledMsg = combat.isRival ? 'You fled the duel! The rival logs the win and tells the whole BBS.' : 'You fled. The forest keeps your secret.';
+  setTimeout(() => hubScreen(fledMsg), 700);
+}
+function playerFlee() {
+  if (confusedWaste()) return;
+  const chance = S.boon === 'quick' ? 0.8 : 0.6;
+  if (Math.random() < chance) {
+    clog('You flee! Your boots were made for running.');
+    sfx('flee');
+    endFightCleanup();
+    setTimeout(() => hubScreen(combat.isRival ? 'You fled the duel! The rival logs the win and tells the whole BBS.' : 'You fled. The forest keeps your secret.'), 700);
+  } else {
+    clog('You try to flee and trip over your own feet. The ' + combat.enemy.name + ' gets a free hit!');
+    sfx('error');
+    enemyTurn(true);
+  }
+}
+function afterPlayerAction(skipEnemy) {
+  const c = combat;
+  if (c.ehp <= 0) { victory(); return; }
+  if (skipEnemy) { renderCombat(); return; }
+  enemyTurn(false);
+}
+function enemyTurn(freeHit) {
+  const c = combat, e = c.enemy;
+  const rn = (e.rival && e.rival.handle) ? e.rival.handle : e.name;
+  c.turn++;
+  if (c.enemySkips) { c.enemySkips = false; clog('The ' + e.name + ' is too confused to act!'); sfx('event'); renderCombat(); return; }
+  // a telegraphed special always fires first — nothing interrupts it, not even a dodge
+  if (!freeHit && c.telegraph) {
+    c.telegraph = false;
+    if (e.special === 'fire') {
+      let dmg = Math.max(8, (e.fire || 25) - S.def - S.armor.def);
+      if (c.bracing) { dmg = Math.ceil(dmg / 2); clog('FIRE BREATH! You braced behind your shield — ' + dmg + ' damage instead of a funeral.'); }
+      else clog('FIRE BREATH! ' + dmg + ' damage! Your eyebrows file a complaint.');
+      S.hp -= dmg; sfx('roar');
+    } else if (e.special === 'bash') {
+      let dmg = Math.max(1, e.atk + 6 - S.def - S.armor.def);
+      if (c.bracing) dmg = Math.ceil(dmg / 2);
+      S.hp -= dmg; clog('SHIELD BASH! ' + dmg + ' damage. Your ears ring in glorious stereo.'); sfx('hurt');
+    } else if (e.special === 'curse') {
+      c.curse += 2;
+      clog('The curse lands! Your sword arm feels like wet noodles (-2 attack for this fight).'); sfx('hurt');
+    } else if (e.special === 'regen') {
+      const h = Math.min(6, c.emax - c.ehp); c.ehp += h;
+      clog('The Cave Troll regenerates ' + h + ' HP. Rude.'); sfx('event');
+    } else if (e.special === 'cleave') {
+      let dmg = Math.max(1, Math.round(e.atk * 2.5) - S.def - S.armor.def);
+      if (c.bracing) { dmg = Math.ceil(dmg / 2); clog(rn + ' uses MIGHTY CLEAVE! You braced behind your shield — ' + dmg + ' damage instead of a funeral.'); }
+      else clog(rn + ' uses MIGHTY CLEAVE! ' + dmg + ' damage!');
+      S.hp -= dmg; sfx('crit');
+    } else if (e.special === 'strike') {
+      let dmg = Math.max(1, e.atk * 2 - S.def - S.armor.def);
+      if (c.bracing) { dmg = Math.ceil(dmg / 2); clog(rn + ' uses SHADOW STRIKE! It never misses — but your brace soaked half of it (' + dmg + ' damage).'); }
+      else clog(rn + ' uses SHADOW STRIKE! It never misses — ' + dmg + ' damage!');
+      S.hp -= dmg; sfx('crit');
+    } else if (e.special === 'tongue') {
+      if (Math.random() < 0.5) {
+        c.playerSkips = true;
+        clog(rn + ' uses SILVER TONGUE! "Your mother was a hamster!" You are confused — you will waste your next turn!');
+        sfx('event');
+      } else {
+        let dmg = Math.max(1, Math.round(e.atk * 1.5) - S.def - S.armor.def);
+        if (c.bracing) dmg = Math.ceil(dmg / 2);
+        clog(rn + ' uses SILVER TONGUE! You are not impressed, but the wit still stings (' + dmg + ' damage).');
+        S.hp -= dmg; sfx('hurt');
+      }
+    }
+    c.bracing = false;
+    if (S.hp <= 0) { die(); return; }
+    renderCombat(); return;
+  }
+  // a dodge avoids regular attacks only — a telegraphed special (above) always lands
+  if (c.dodgeNext) { c.dodgeNext = false; clog('You slip aside — the ' + e.name + ' hits only air!'); sfx('flee'); renderCombat(); return; }
+  // rival items (duels only): quaff a potion when hurt, or vanish in smoke
+  // when losing badly. Drinking costs the rival their attack that turn,
+  // and a potion cooldown stops chain-drinking.
+  if (!freeHit && c.isRival) {
+    if (c.rivalPotionCd > 0) c.rivalPotionCd--;
+    if (c.ehp < c.emax * 0.35 && e.potions > 0 && c.rivalPotionCd === 0) {
+      const heal = Math.min(30, c.emax - c.ehp);
+      c.ehp += heal; e.potions--; c.rivalPotionCd = 2;
+      clog(rn + ' quaffs a potion! +' + heal + ' HP. (' + e.potions + ' left)');
+      sfx('potion');
+      renderCombat(); return;
+    }
+    if (c.ehp <= c.emax * 0.15 && e.potions === 0 && e.smokes > 0 && !c.rivalFled && Math.random() < 0.5) {
+      c.rivalFled = true; e.smokes--;
+      rivalFled();
+      return;
+    }
+  }
+  // telegraphed special every 3rd turn (only if the rival didn't drink/flee)
+  if (!freeHit && e.special && c.turn % 3 === 0 && !c.telegraph) {
+    c.telegraph = true;
+    if (e.special === 'fire') clog('THE RED DRAGON INHALES DEEPLY... its throat glows. Something enormous is coming — BRACE!');
+    else if (e.special === 'bash') clog('The Dark Knight raises his shield high... a SHIELD BASH is coming!');
+    else if (e.special === 'curse') clog('The Forest Witch mutters words that make your fillings ache... a CURSE is coming!');
+    else if (e.special === 'regen') clog('The Cave Troll sniffs the air and starts knitting itself back together...');
+    else if (e.special === 'cleave') clog(rn + ' raises their ' + (e.weaponName || 'blade') + ' high... a MIGHTY CLEAVE is coming — BRACE!');
+    else if (e.special === 'strike') clog(rn + ' melts into the shadows... a SHADOW STRIKE is coming — it never misses!');
+    else if (e.special === 'tongue') clog(rn + ' starts talking very, very fast... a SILVER TONGUE is coming — do not listen!');
+    sfx('event');
+    renderCombat(); return;
+  }
+  // normal attack
+  if (!freeHit && Math.random() < dodgeChance()) {
+    clog('The ' + e.name + ' swings — and hits only your afterimage!'); sfx('flee');
+    c.bracing = false; renderCombat(); return;
+  }
+  let dmg = Math.max(1, e.atk + rnd(0, 2) - S.def - S.armor.def);
+  if (c.bracing) { dmg = Math.ceil(dmg / 2); clog('The ' + e.name + ' hits you for ' + dmg + ' — your brace soaked half of it.'); }
+  else clog('The ' + e.name + ' hits you for ' + dmg + '.');
+  c.bracing = false;
+  S.hp -= dmg; sfx('hurt');
+  if (S.hp <= 0) { die(); return; }
+  renderCombat();
+}
+function endFightCleanup() { S.buffAtk = 0; }
+function victory() {
+  const c = combat, e = c.enemy;
+  const gold = rnd(e.gold[0], e.gold[1]);
+  S.gold += gold; S.xp += e.xp; S.kills++;
+  sfx('coin');
+  endFightCleanup();
+  if (c.isDragon) { S.dragonSlain = true; winScreen(gold); return; }
+  if (c.isRival) { duelVictory(gold); return; }
+  const leveled = grantLevels();
+  show(
+    '<pre class="center big">VICTORY!</pre>' +
+    '<div class="monster"><pre>' + e.art + '</pre></div>' +
+    '<p class="center">The ' + e.name + ' is defeated!<br>+ ' + e.xp + ' XP &nbsp;·&nbsp; + ' + gold + ' GOLD' +
+    (leveled ? '<br><b>LEVEL UP! You are now level ' + S.level + '!</b>' : '') + '</p>' +
+    btn('1', 'CONTINUE', () => afterVictory())
+  );
+  bindKeys({ '1': () => afterVictory() });
+}
+function grantLevels() {
+  let up = false;
+  while (S.xp >= S.xpNext) {
+    S.xp -= S.xpNext; S.level++; S.xpNext = S.level * 50;
+    S.maxHp += 5; S.hp = Math.min(S.maxHp, S.hp + 5); S.statPoints += 2; up = true;
+  }
+  return up;
+}
+function afterVictory() {
+  if (S.level >= 5 && !S.dragonSlain && !S._dragonHintShown) {
+    S._dragonHintShown = true;
+    show('<p class="center big">A ROAR shakes the tavern windows.</p><p class="center">The barkeep whispers: "That\'s the Red Dragon. You\'re strong enough to face it now — level ' + S.level + '. The lair is open, if you\'ve got the guts."</p>' + btn('1', 'CONTINUE', () => afterVictory2()));
+    bindKeys({ '1': () => afterVictory2() });
+    return;
+  }
+  afterVictory2();
+}
+function afterVictory2() {
+  if (!combat.isDragon) {
+    const r = Math.random();
+    if (r < 0.18) { rivalEncounter(); return; }
+    if (r < 0.53) { randomEvent(); return; }
+  }
+  levelUpCheck(() => hubScreen());
+}
+/* ---- rival encounter + duel ---- */
+function rivalEncounter() {
+  const rivals = loadRivals();
+  const past = pastHeroPool();
+  let spec;
+  if (past.length && Math.random() < 0.4) {
+    spec = past[rnd(0, past.length - 1)];
+  } else {
+    const rival = rivals[rnd(0, rivals.length - 1)];
+    const lvl = clamp(S.level + rnd(-1, 1), 1, 8);
+    spec = { handle: rival.handle, level: lvl, special: rival.special || specialForHandle(rival.handle), stolen: rival.stolen || null };
+  }
+  const gear = rivalGear(spec);
+  const items = rivalItems(spec);
+  const taunt = RIVAL_TAUNTS[rnd(0, RIVAL_TAUNTS.length - 1)];
+  const intro = spec.isPastHero
+    ? 'A familiar figure steps out of the trees — it\'s <b>' + esc(spec.handle) + '</b>, one of your old heroes! Same sword, same swagger.<br>"I taught you everything you know," they grin. "Time to see if you learned anything."'
+    : '<b>' + esc(spec.handle) + '</b> (level ' + spec.level + ') steps out of the trees, sword already drawn.<br>' + taunt;
+  const stakes = spec.isPastHero
+    ? 'Win, and you prove the student has outgrown the master.'
+    : 'Win, and they drop 60 points on the leaderboard. Lose, and... they will tell everyone.';
+  show('<pre class="center big">' + (spec.isPastHero ? 'A PAST HERO!' : 'A RIVAL CALLER!') + '</pre>' +
+    '<div class="monster"><pre>' + RIVAL_ART + '</pre></div>' +
+    '<p class="center">' + intro +
+    '<br><br>' + esc(gear.weapon.name) + ' · ' + esc(gear.armor.name) + ' · Special: ' + SPECIAL_NAMES[spec.special || 'cleave'] + ' · Potions: ' + items.potions + (items.smokes ? ' · Smoke bomb' : '') +
+    '<br><br>Beat them for ' + (15 + spec.level * 5) + ' XP and a fat purse.<br>' + stakes + '</p>' +
+    btn('1', 'DUEL THEM!') +
+    btn('2', 'Leave them alone'));
+  bindKeys({ '1': () => startDuel(spec), '2': () => levelUpCheck(() => hubScreen('You let ' + esc(spec.handle) + ' pass. The forest is big enough for two legends. Probably.')) });
+}
+function startDuel(spec) {
+  const lvl = clamp(spec.level, 1, 8);
+  const gear = rivalGear(spec);
+  const items = rivalItems(spec);
+  const str = 1 + Math.floor(lvl / 2);
+  const e = { name: spec.handle + (spec.isPastHero ? ' (PAST HERO)' : ' (RIVAL)'),
+    hp: 24 + lvl * 8, atk: gear.weapon.atk + str, xp: 15 + lvl * 5,
+    gold: [15, 30], art: RIVAL_ART, minLvl: 1, isRival: true, isPastHero: !!spec.isPastHero,
+    rival: spec, gear: gear, weaponName: gear.weapon.name, armorName: gear.armor.name,
+    armorDef: gear.armor.def, special: spec.special || specialForHandle(spec.handle),
+    potions: items.potions, smokes: items.smokes };
+  startFight(e, false);
+}
+function duelVictory(gold) {
+  const c = combat, rival = c.enemy.rival;
+  const leveled = grantLevels();
+  sfx('coin'); endFightCleanup();
+  // Win back a stolen item: if this rival holds one of YOUR items, beating
+  // them returns it (only the owner's own gear comes back).
+  let wonBackMsg = '';
+  const rec = rivalRecord(rival);
+  if (rec && rec.entry.stolen && rec.entry.stolen.owner === S.handle) {
+    const st = rec.entry.stolen;
+    if (st.kind === 'weapon') S.weapon = { name: st.name, atk: st.atk, cost: 0 };
+    else S.armor = { name: st.name, def: st.def, cost: 0 };
+    wonBackMsg = '<br><b>You won back your ' + esc(st.name) + '!</b>';
+    rec.entry.stolen = null;
+    rec.save();
+  }
+  if (c.enemy.isPastHero) {
+    show('<pre class="center big">DUEL WON!</pre>' +
+      '<p class="center">You beat your own old hero, ' + esc(rival.handle) + '! The tavern goes quiet — you just out-fought yourself.<br>+ ' + c.enemy.xp + ' XP &nbsp;·&nbsp; + ' + gold + ' GOLD (their gold, now yours)<br><b>The student has outgrown the master.</b>' + wonBackMsg +
+      (leveled ? '<br><b>LEVEL UP! You are now level ' + S.level + '!</b>' : '') + '</p>' +
+      btn('1', 'CONTINUE', () => levelUpCheck(() => hubScreen())));
+    bindKeys({ '1': () => levelUpCheck(() => hubScreen()) });
+    return;
+  }
+  const rivals = loadRivals();
+  const rr = rivals.find(r => r.handle === rival.handle);
+  if (rr) { rr.score = Math.max(50, rr.score - 60); saveRivals(rivals); }
+  show('<pre class="center big">DUEL WON!</pre>' +
+    '<p class="center">You beat ' + esc(rival.handle) + ' in a fair fight! They pay up, grumbling, and log off to sulk.<br>+ ' + c.enemy.xp + ' XP &nbsp;·&nbsp; + ' + gold + ' GOLD (their gold, now yours)<br><b>' + esc(rival.handle) + ' drops 60 points on the leaderboard!</b>' + wonBackMsg +
+    (leveled ? '<br><b>LEVEL UP! You are now level ' + S.level + '!</b>' : '') + '</p>' +
+    btn('1', 'CONTINUE', () => levelUpCheck(() => hubScreen())));
+  bindKeys({ '1': () => levelUpCheck(() => hubScreen()) });
+}
+/* The rival is losing badly, out of potions, and has a smoke bomb: they
+   vanish. The player drove them off — a smaller reward than a clean win,
+   and the whole BBS hears about it. */
+function rivalFled() {
+  const c = combat, rival = c.enemy.rival;
+  const xp = Math.max(1, Math.floor(c.enemy.xp / 2));
+  const gold = rnd(5, 10);
+  S.xp += xp; S.gold += gold;
+  const leveled = grantLevels();
+  sfx('flee'); endFightCleanup();
+  const gossip = c.enemy.isPastHero
+    ? 'The whole BBS is talking about it. Someone posted: "' + esc(rival.handle) + ' FLED FROM THEIR OWN STUDENT." The SYSOP pinned it.'
+    : 'The whole BBS is talking about how ' + esc(rival.handle) + ' fled from you. The SYSOP posted it in ALL CAPS.';
+  show('<pre class="center big">THE RIVAL FLED!</pre>' +
+    '<p class="center">POOF! A smoke bomb! ' + esc(rival.handle) + ' vanishes mid-sentence, leaving only a faint smell of sulfur and embarrassment.<br>You drove them off — not a clean win, but a win the BBS will remember.<br>+ ' + xp + ' XP &nbsp;·&nbsp; + ' + gold + ' GOLD (dropped in the panic)' +
+    (leveled ? '<br><b>LEVEL UP! You are now level ' + S.level + '!</b>' : '') + '</p>' +
+    btn('1', 'CONTINUE', () => levelUpCheck(() => hubScreen(gossip))));
+  bindKeys({ '1': () => levelUpCheck(() => hubScreen(gossip)) });
+}
+function levelUpCheck(cb) {
+  if (S.statPoints > 0) { allocateScreen(cb); return; }
+  cb();
+}
+function allocateScreen(cb) {
+  show(
+    '<pre class="center big">LEVEL ' + S.level + ' — SPEND ' + S.statPoints + ' STAT POINT' + (S.statPoints > 1 ? 'S' : '') + '</pre>' +
+    '<p class="center">STR ' + S.str + ' · DEF ' + S.def + ' · CHA ' + S.cha + ' · Max HP ' + S.maxHp + '</p>' +
+    btn('1', '+1 STR — hit harder (+1 damage)', () => { S.str++; S.statPoints--; sfx('levelup'); S.statPoints > 0 ? allocateScreen(cb) : cb(); }) +
+    btn('2', '+1 DEF — shrug off hits (-1 damage taken)', () => { S.def++; S.statPoints--; sfx('levelup'); S.statPoints > 0 ? allocateScreen(cb) : cb(); }) +
+    btn('3', '+1 CHA — better tavern luck, cheaper cons', () => { S.cha++; S.statPoints--; sfx('levelup'); S.statPoints > 0 ? allocateScreen(cb) : cb(); })
+  );
+  bindKeys({ '1': () => { S.str++; S.statPoints--; sfx('levelup'); S.statPoints > 0 ? allocateScreen(cb) : cb(); },
+             '2': () => { S.def++; S.statPoints--; sfx('levelup'); S.statPoints > 0 ? allocateScreen(cb) : cb(); },
+             '3': () => { S.cha++; S.statPoints--; sfx('levelup'); S.statPoints > 0 ? allocateScreen(cb) : cb(); } });
+}
+function die() {
+  const lost = Math.floor(S.gold / 2);
+  S.gold -= lost;
+  S.hp = 1;
+  S.fights = 0;
+  const wasDuel = combat && combat.isRival;
+  const rivalName = wasDuel ? combat.enemy.rival.handle : '';
+  // Gear loss (rival/dragon kills only, 25%): the killer takes ONE item —
+  // but only if it is worth taking: non-base gear at least as good as the
+  // killer's own (equal counts — a sidegrade is still worth taking).
+  // Base gear is never taken: there is nothing worth taking.
+  let gearMsg = '';
+  const wasDragon = combat && combat.isDragon;
+  if (wasDuel || wasDragon) {
+    let candidates = [];
+    if (wasDragon) {
+      if (S.weapon.atk > 1) candidates.push({ kind: 'weapon', item: S.weapon });
+      if (S.armor.def > 0) candidates.push({ kind: 'armor', item: S.armor });
+    } else if (combat.enemy.gear) {
+      const rg = combat.enemy.gear;
+      if (S.weapon.atk > 1 && S.weapon.atk >= rg.weapon.atk) candidates.push({ kind: 'weapon', item: S.weapon });
+      if (S.armor.def > 0 && S.armor.def >= rg.armor.def) candidates.push({ kind: 'armor', item: S.armor });
+    }
+    if (candidates.length && Math.random() < 0.25) {
+      const pick = candidates[rnd(0, candidates.length - 1)];
+      const lostItem = { kind: pick.kind, name: pick.item.name, atk: pick.item.atk, def: pick.item.def };
+      if (wasDragon) {
+        const oldHoard = S.lostToDragon ? ' The ' + S.lostToDragon.name + ' it was already hoarding is gone for good.' : '';
+        S.lostToDragon = lostItem;
+        gearMsg = '<p class="center">The Red Dragon drags your <b>' + esc(lostItem.name) + '</b> into its hoard!' + oldHoard + '<br>Slay the dragon to win it back.</p>';
+      } else {
+        const rec = rivalRecord(combat.enemy.rival);
+        const oldStolen = rec && rec.entry.stolen ? ' Their old ' + rec.entry.stolen.name + ' is gone for good — tossed aside for the upgrade.' : '';
+        if (rec) { rec.entry.stolen = Object.assign({}, lostItem, { owner: S.handle }); rec.save(); }
+        gearMsg = '<p class="center"><b>' + esc(rivalName) + '</b> takes your <b>' + esc(lostItem.name) + '</b>!' + oldStolen + '<br>Duel them to win it back.</p>';
+      }
+      if (pick.kind === 'weapon') S.weapon = { name: 'Rusty Dagger', atk: 1, cost: 0 };
+      else S.armor = { name: 'Rags', def: 0, cost: 0 };
+    }
+  }
+  endFightCleanup();
+  const quips = [
+    'The bard will sing of this. Briefly. Off-key.',
+    'Your tombstone reads: "HE HAD 12 FIGHTS AND USED THEM POORLY."',
+    'The SYSOP logs the death and charges you for the paperwork.',
+    'Somewhere, a modem disconnects in sympathy.'
+  ];
+  sfx('death');
+  show(
+    '<pre class="center big">YOU DIED</pre>' +
+    (wasDuel
+      ? '<p class="center">' + esc(rivalName) + ' stands over you, sword lowered. "Tell the SYSOP I said hi," they say, and log off to brag about it on the board.</p>'
+      : '<p class="center">' + quips[rnd(0, quips.length - 1)] + '</p>') +
+    '<p class="center">You wake up in the tavern, face-down in a plate of nachos.<br>The barkeep shrugs: "You owe me ' + lost + ' gold for the cleanup."<br>(You lost half your gold. Your pride was already gone.)</p>' +
+    gearMsg +
+    '<p class="center">The day is over — your forest fights are spent, and you wake up with just 1 HP.<br>Rest at the tavern to heal up, or log off and come back tomorrow.</p>' +
+    '<p class="center">HP: ' + S.hp + '/' + S.maxHp + ' · FOREST FIGHTS: 0</p>' +
+    btn('1', 'BACK TO THE TAVERN (grumbling)', () => hubScreen())
+  );
+  bindKeys({ '1': () => hubScreen() });
+}
+/* ---------------- random forest events ---------------- */
+const RIDDLES = [
+  { q: 'I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?',
+    opts: ['An echo', 'A shadow', 'A modem'], a: 0 },
+  { q: 'The more of me you take, the more you leave behind. What am I?',
+    opts: ['Gold', 'Footsteps', 'Time'], a: 1 },
+  { q: 'I have cities but no houses, forests but no trees, and rivers without water. What am I?',
+    opts: ['A dream', 'A BBS', 'A map'], a: 2 },
+  { q: 'I have a head and a tail but no body. I am flipped every day, and dragons hoard me by the thousand. What am I?',
+    opts: ['A key', 'A coin', 'A scroll'], a: 1 },
+  { q: 'I guard your door and keep your gold safe, but the moment you share me, I am worthless. What am I?',
+    opts: ['A password', 'A padlock', 'A dragon\'s name'], a: 0 },
+  { q: 'I have keys but open no locks, and space but no room. You use me to enter every door on the BBS. What am I?',
+    opts: ['A map', 'A spellbook', 'A keyboard'], a: 2 },
+  { q: 'I run without legs and whisper without a voice, carrying your words to friends a thousand miles away. What am I?',
+    opts: ['A horse', 'A modem', 'A spell'], a: 1 },
+  { q: 'I am not alive, but I grow. I have no lungs, but I need air. I have no mouth, but water kills me. What am I?',
+    opts: ['A mushroom', 'A ghost', 'Fire'], a: 2 },
+  { q: 'The person who makes me does not need me. The person who buys me does not use me. The person who uses me never knows it. What am I?',
+    opts: ['A coffin', 'A sword', 'A potion'], a: 0 },
+  { q: 'I am the beginning of the end, and the end of time and space. I am essential to creation, and I surround every place. What am I?',
+    opts: ['A dragon', 'The letter E', 'The void'], a: 1 },
+  { q: 'What gets wetter the more it dries?',
+    opts: ['A towel', 'A sponge', 'A cloud'], a: 0 }
+];
+/* Shuffle-bag: no riddle repeats until every riddle has been asked once,
+   then the bag refills and reshuffles. The bag lives in the save (see
+   saveGame) so repeats don't leak across sessions either. */
+let riddleBag = [];
+function drawRiddle() {
+  if (!riddleBag.length) {
+    riddleBag = RIDDLES.map((_, i) => i);
+    for (let i = riddleBag.length - 1; i > 0; i--) {
+      const j = rnd(0, i);
+      const t = riddleBag[i]; riddleBag[i] = riddleBag[j]; riddleBag[j] = t;
+    }
+  }
+  return RIDDLES[riddleBag.pop()];
+}
+function eventDone(msg) {
+  show('<pre class="center big">FOREST EVENT</pre><p class="center">' + msg + '</p>' +
+    btn('1', 'CONTINUE', () => levelUpCheck(() => hubScreen())));
+  bindKeys({ '1': () => levelUpCheck(() => hubScreen()) });
+}
+function randomEvent() {
+  sfx('event');
+  const roll = rnd(1, 6);
+  if (roll === 1) {
+    const g = rnd(5, 15); S.gold += g;
+    eventDone('You trip over a suspiciously lumpy root. Under it: a pouch with ' + g + ' gold.<br>Either the forest is generous, or someone died here. You choose to believe the first one.');
+  } else if (roll === 2) {
+    const r = drawRiddle();
+    const answer = i => {
+      if (i === r.a) { S.xp += 20; S.gold += 10; eventDone('"Correct!" The bard tosses you 10 gold and hums a little victory jingle. (+20 XP, +10 gold)'); }
+      else { const lost = Math.min(5, S.gold); S.gold -= lost; eventDone('"WRONG!" The bard sighs, takes ' + lost + ' gold as a "teaching fee", and wanders off humming.'); }
+    };
+    show('<pre class="center big">A WANDERING BARD</pre><p class="center">"Halt! Answer my riddle, traveler, and I shall reward you. Fail, and I shall... also leave. I\'m a bard, not a cop."</p><p class="center"><b>' + r.q + '</b></p>' +
+      r.opts.map((o, i) => btn(String(i + 1), o)).join(''));
+    bindKeys({ '1': () => answer(0), '2': () => answer(1), '3': () => answer(2) });
+  } else if (roll === 3) {
+    const price = S.cha >= 4 ? 5 : 8;
+    const buyPotion = () => {
+      if (S.potions >= MAX_CARRY) { eventDone('The merchant eyes your pack. "You\'re already carrying three. I\'m a fence, not a warehouse."'); return; }
+      if (S.gold < price) { eventDone('You count your coins. The merchant counts his. You both agree: you are broke.'); return; }
+      S.gold -= price; gainPotion(); eventDone('The merchant winks. "No refunds. No questions. No sudden glows." (+1 potion)');
+    };
+    const buyMeat = () => {
+      if (S.gold < 5) { eventDone('You cannot afford the mystery. The mystery remains mysterious.'); return; }
+      S.gold -= 5;
+      if (Math.random() < 0.5) { S.hp = Math.min(S.maxHp, S.hp + 10); eventDone('The meat is... actually delicious? You feel great. (+10 HP)'); }
+      else { S.hp = Math.max(1, S.hp - 5); eventDone('The meat was a mistake. A historic mistake. (-5 HP)'); }
+    };
+    const walkAway = () => eventDone('You back away. The merchant salutes you with a sausage.');
+    show('<pre class="center big">A SHADY MERCHANT</pre><p class="center">"Psst. Potions. Fell off a cart. ' + price + ' gold. And I\'ve got mystery meat, 5 gold. The mystery is half the fun."</p>' +
+      btn('1', 'Buy a potion — ' + price + ' gold' + (S.potions >= MAX_CARRY ? ' (pockets full — max 3)' : ''), null, S.gold < price || S.potions >= MAX_CARRY) +
+      btn('2', 'Buy the mystery meat — 5 gold', null, S.gold < 5) +
+      btn('3', 'Walk away slowly'));
+    bindKeys({ '1': buyPotion, '2': buyMeat, '3': walkAway });
+  } else if (roll === 4) {
+    const pray = () => {
+      const r = Math.random();
+      if (r < 0.4) { S.hp = Math.min(S.maxHp, S.hp + 10); eventDone('Warm light. Your wounds close. The shrine whispers: "YOU HAVE MAIL." (+10 HP)'); }
+      else if (r < 0.7) { S.gold += 15; eventDone('The shrine spits out 15 gold coins like a broken vending machine. You do not ask questions. (+15 gold)'); }
+      else { S.hp = Math.max(1, S.hp - 8); eventDone('The shrine zaps you. A tiny voice says: "MESSAGE NOT DELIVERED." (-8 HP)'); }
+    };
+    const leave = () => eventDone('Wise. Some shrines are just modems in a trench coat.');
+    show('<pre class="center big">A CURSED SHRINE</pre><p class="center">A mossy shrine hums with dial-up tones. Someone carved "BE KIND, REWIND" into the stone.</p>' +
+      btn('1', 'Pray at the shrine') +
+      btn('2', 'Leave it alone'));
+    bindKeys({ '1': pray, '2': leave });
+  } else if (roll === 5) {
+    if (S.fights >= 12) { S.xp += 10; eventDone('A friendly SYSOP appears in a puff of static. "You\'re already at 12 fights, so have some wisdom instead." (+10 XP)'); }
+    else { S.fights++; eventDone('A friendly SYSOP appears in a puff of static. "The forest glitched in your favor. One extra fight today." (+1 forest fight)'); }
+  } else {
+    const chatUp = () => {
+      const roll = rnd(1, 20) + S.cha;
+      if (roll >= 13) { S.gold += 20; eventDone('"You\'re a good listener," he slurs, pressing 20 gold into your hand. "Tell the dragon I said hi. Actually don\'t." (+20 gold)'); }
+      else { const lost = Math.min(5, S.gold); S.gold -= lost; eventDone('He steals ' + lost + ' gold, hugs you, and wanders off singing louder. You have been robbed by a hug.'); }
+    };
+    const berth = () => eventDone('You step around him. He salutes a tree. The tree does not salute back.');
+    show('<pre class="center big">A DRUNK KNIGHT</pre><p class="center">A knight sways in the road, singing about a dragon. He has gold. He also has no idea where he is.</p>' +
+      btn('1', 'Chat him up (CHA check)') +
+      btn('2', 'Give him a wide berth'));
+    bindKeys({ '1': chatUp, '2': berth });
+  }
+}
+
+/* ---------------- tavern ---------------- */
+const RUMORS = [
+  '"The dragon\'s fire always comes after it takes a deep breath. Brace, or become barbecue."',
+  '"Smoke bombs? The dragon thinks they\'re adorable. Doesn\'t work on it."',
+  '"The barkeep\'s cousin swears the dragon is afraid of quick feet. Nobody believes him."',
+  '"A knight once beat the dragon with a rusty dagger and pure spite. Probably a lie."',
+  '"The forest witch curses first, then hits. There\'s no interrupting her. Don\'t try."',
+  '"The SYSOP says the dragon\'s hoard could buy this whole BBS. Twice."'
+];
+function tavernScreen(msg) {
+  show(
+    '<pre class="center">' + statsLine() + '</pre>' +
+    '<p class="center dim">— THE TAVERN —<br>Warm fire. Cold drinks. The barmaid has heard every pickup line ever written.</p>' +
+    (msg ? '<p class="center">' + msg + '</p>' : '') +
+    btn('1', 'REST — 10 gold, heal fully + recharge Special' + (S.gold < 10 ? ' (FREE — the innkeeper takes pity)' : ''), () => {
+      const free = S.gold < 10;
+      if (!free) S.gold -= 10;
+      S.hp = S.maxHp; S.specialReady = true; sfx('potion');
+      tavernScreen(free ? 'The innkeeper waves your empty purse away. "On the house, hero. You look like you need it." HP fully restored, Special recharged.' : 'You sleep like a log. A log with health insurance. HP fully restored, Special recharged.');
+    }, S.hp >= S.maxHp && S.specialReady) +
+    btn('2', 'LIQUID COURAGE — 5 gold, +2 attack next fight', () => {
+      if (S.gold < 5) { tavernScreen('Five gold. You have ' + S.gold + '. The barkeep slides the bottle back.'); sfx('error'); return; }
+      S.gold -= 5; S.buffAtk = 2; sfx('potion'); tavernScreen('You down something that tastes like dragon sneezes. Your sword arm tingles. (+2 attack, next fight)');
+    }, S.buffAtk > 0 || S.gold < 5) +
+    btn('3', 'FLIRT WITH THE BARMAID' + (S.flirtedToday ? ' (already tried today)' : ' — free, CHA check'), () => {
+      if (S.flirtedToday) { tavernScreen('The barmaid raises an eyebrow. "Once a day, hero. House rules."'); return; }
+      S.flirtedToday = true;
+      const roll = rnd(1, 20) + S.cha;
+      if (roll >= 12) {
+        if (Math.random() < 0.5) {
+          if (gainPotion()) { sfx('coin'); tavernScreen('"You\'re not the worst hero I\'ve seen," she says, slipping you a potion. "Don\'t die. I hate paperwork." (+1 potion)'); }
+          else { S.gold += 15; sfx('coin'); tavernScreen('"You\'re already carrying three potions," she says, sliding 15 gold across the bar instead. "Spend it on something that won\'t explode." (+15 gold)'); }
+        }
+        else { S.gold += 15; sfx('coin'); tavernScreen('"For the road," she says, sliding 15 gold across the bar. "You looked like you needed it more than I do." (+15 gold)'); }
+      } else {
+        const lost = Math.min(5, S.gold); S.gold -= lost;
+        tavernScreen('"Nice try," she says. "That line was old when the BBS was new." You buy her a drink anyway (-' + lost + ' gold).');
+      }
+    }, S.flirtedToday) +
+    btn('4', 'HEAR A RUMOR — free', () => { const r = RUMORS[S.rumorIdx % RUMORS.length]; S.rumorIdx++; tavernScreen('An old-timer leans in: ' + r); }) +
+    btn('5', 'BACK TO THE TAVERN MENU', () => hubScreen())
+  );
+  bindKeys({}); // keys 1-5 are wired through the buttons above
+}
+
+/* ---------------- shop ---------------- */
+const WEAPONS = [
+  { name: 'Short Sword', atk: 3, cost: 40 },
+  { name: 'Battle Axe', atk: 6, cost: 120 },
+  { name: 'Dragonslayer', atk: 10, cost: 300 }
+];
+const ARMORS = [
+  { name: 'Leather Armor', def: 1, cost: 30 },
+  { name: 'Chainmail', def: 3, cost: 90 },
+  { name: 'Plate Armor', def: 5, cost: 200 },
+  { name: 'Dragonhide', def: 8, cost: 400 }
+];
+function shopScreen(msg) {
+  let h = '<pre class="center">' + statsLine() + '</pre>' +
+    '<p class="center dim">— YE OLDE SHOPPE —<br>"No refunds. No warranties. The Dragonslayer is real. Probably."</p>' +
+    (msg ? '<p class="center">' + msg + '</p>' : '');
+  let k = 1;
+  const keys = {};
+  WEAPONS.forEach(w => {
+    const owned = S.weapon.name === w.name, worse = w.atk <= S.weapon.atk;
+    const trade = Math.floor(S.weapon.cost / 2), price = Math.max(0, w.cost - trade);
+    const label = 'WEAPON: ' + w.name + ' (+' + w.atk + ' dmg) — ' + (owned ? 'EQUIPPED' : worse ? 'WORSE THAN YOURS' : price + ' gold' + (trade ? ' (after ' + trade + 'g trade-in)' : ''));
+    h += btn(String(k), label, () => {
+      if (owned || worse || S.gold < price) { sfx('error'); return; }
+      S.gold -= price; S.weapon = w; sfx('buy'); shopScreen('You heft the ' + w.name + '. It hums. Or maybe that\'s the modem.');
+    }, owned || worse || S.gold < price);
+    keys[String(k)] = () => { if (!owned && !worse && S.gold >= price) { S.gold -= price; S.weapon = w; sfx('buy'); shopScreen('You heft the ' + w.name + '. It hums. Or maybe that\'s the modem.'); } else sfx('error'); };
+    k++;
+  });
+  ARMORS.forEach(a => {
+    const owned = S.armor.name === a.name, worse = a.def <= S.armor.def;
+    const trade = Math.floor(S.armor.cost / 2), price = Math.max(0, a.cost - trade);
+    const label = 'ARMOR: ' + a.name + ' (+' + a.def + ' def) — ' + (owned ? 'EQUIPPED' : worse ? 'WORSE THAN YOURS' : price + ' gold' + (trade ? ' (after ' + trade + 'g trade-in)' : ''));
+    h += btn(String(k), label, () => {
+      if (owned || worse || S.gold < price) { sfx('error'); return; }
+      S.gold -= price; S.armor = a; sfx('buy'); shopScreen('You strap on the ' + a.name + '. You feel 40% more invincible.');
+    }, owned || worse || S.gold < price);
+    keys[String(k)] = () => { if (!owned && !worse && S.gold >= price) { S.gold -= price; S.armor = a; sfx('buy'); shopScreen('You strap on the ' + a.name + '. You feel 40% more invincible.'); } else sfx('error'); };
+    k++;
+  });
+  h += btn(String(k), 'HEALING POTION — 50 gold (heals 30 HP in combat, max 3)', () => {
+    if (S.gold < 50 || S.potions >= MAX_CARRY) { sfx('error'); return; }
+    S.gold -= 50; gainPotion(); sfx('buy'); shopScreen('"Don\'t shake it," the shopkeep says. "It\'s mostly cough syrup." (+1 potion)');
+  }, S.gold < 50 || S.potions >= MAX_CARRY);
+  keys[String(k)] = () => { if (S.gold >= 50 && S.potions < MAX_CARRY) { S.gold -= 50; gainPotion(); sfx('buy'); shopScreen('"Don\'t shake it," the shopkeep says. "It\'s mostly cough syrup." (+1 potion)'); } else sfx('error'); };
+  k++;
+  h += btn(String(k), 'SMOKE BOMB — 50 gold (escape any forest fight, max 3)', () => {
+    if (S.gold < 50 || S.smokes >= MAX_CARRY) { sfx('error'); return; }
+    S.gold -= 50; gainSmoke(); sfx('buy'); shopScreen('"For when discretion is the better part of not dying." (+1 smoke bomb)');
+  }, S.gold < 50 || S.smokes >= MAX_CARRY);
+  keys[String(k)] = () => { if (S.gold >= 50 && S.smokes < MAX_CARRY) { S.gold -= 50; gainSmoke(); sfx('buy'); shopScreen('"For when discretion is the better part of not dying." (+1 smoke bomb)'); } else sfx('error'); };
+  k++;
+  h += btn('0', 'BACK TO THE TAVERN MENU', () => hubScreen());
+  keys['0'] = () => hubScreen();
+  show(h);
+  bindKeys(keys);
+}
+
+/* ---------------- dragon gate + win ---------------- */
+function dragonGate() {
+  if (S.dragonSlain) { hubScreen('The lair is empty. Just a pile of bones and a "GONE FISHIN\'" sign.'); return; }
+  if (S.level < 5) {
+    show('<pre class="center big">THE DRAGON\'S LAIR</pre><p class="center">A sign, scratched in claw marks:<br><br>"NO HEROES UNDER LEVEL 5.<br>— MANAGEMENT"<br><br>You are level ' + S.level + '. The dragon can smell your inexperience from here.</p>' +
+      btn('1', 'BACK', () => hubScreen()));
+    bindKeys({ '1': () => hubScreen() });
+    return;
+  }
+  show('<pre class="center">' + statsLine() + '</pre>' +
+    '<div class="monster"><pre>' + DRAGON_ART + '</pre></div>' +
+    '<p class="center big">THE RED DRAGON</p><p class="center">The beast coils around a mountain of gold, snoring in 14.4k modem tones.<br><br>HP ' + DRAGON.hp + ' · It telegraphs its fire breath — <b>BRACE</b> when it inhales.<br>Smoke bombs will not fool it. Fleeing is not an option.<br><br>Are you ready, ' + esc(S.handle) + '?</p>' +
+    btn('1', 'FACE THE DRAGON', () => { const d = Object.assign({}, DRAGON); startFight(d, true); }) +
+    btn('2', 'NOT YET (back to the tavern)', () => hubScreen()));
+  bindKeys({ '1': () => { const d = Object.assign({}, DRAGON); startFight(d, true); }, '2': () => hubScreen() });
+}
+function winScreen(gold) {
+  sfx('win');
+  // The dragon's hoard gives back what it took: any gear it stole from you
+  // on an earlier death is returned with the victory (before saveScore, so
+  // the recorded run shows your real gear).
+  let returnMsg = '';
+  if (S.lostToDragon) {
+    const it = S.lostToDragon;
+    if (it.kind === 'weapon') S.weapon = { name: it.name, atk: it.atk, cost: 0 };
+    else S.armor = { name: it.name, def: it.def, cost: 0 };
+    returnMsg = '<p class="center">Buried in the hoard you find your <b>' + esc(it.name) + '</b> — the dragon\'s prize, now yours again.</p>';
+    S.lostToDragon = null;
+  }
+  saveScore();
+  show('<pre class="center big">THE DRAGON IS SLAIN!</pre>' +
+    '<div class="monster"><pre>' + DRAGON_ART + '</pre></div>' +
+    '<p class="center">With a final roar like a modem giving up, the Red Dragon collapses.<br>' +
+    'You stand atop the hoard (+' + gold + ' gold), sword raised, as the BBS erupts in cheers.<br>' +
+    'The SYSOP updates the leaderboard by hand. "LEGEND," he types. "ABSOLUTE LEGEND."</p>' +
+    returnMsg +
+    '<p class="center win">FINAL SCORE: ' + score() + '</p>' +
+    btn('1', 'KEEP PLAYING (the forest is still there)', () => hubScreen('The dragon is dead, but the forest still has rats with opinions.')) +
+    btn('2', 'NEW HERO (start over)', () => { clearSave(); S = NEW_CHAR(); riddleBag = []; titleScreen(); }));
+  bindKeys({ '1': () => hubScreen('The dragon is dead, but the forest still has rats with opinions.'),
+             '2': () => { clearSave(); S = NEW_CHAR(); riddleBag = []; titleScreen(); } });
+}
+
+/* ---------------- log off + leaderboard ---------------- */
+/* One row per handle, best score wins — heals any already-duplicated saved
+   data on load (a handle used to be pushed twice: once at dragon victory,
+   once at log-off). */
+function loadScores() {
+  try {
+    const raw = JSON.parse(store.get('dialup-dragon-hiscores') || '[]');
+    if (!Array.isArray(raw)) return [];
+    const best = {};
+    raw.forEach(h => {
+      if (!h || !h.handle) return;
+      if (!best[h.handle] || (h.score || 0) > (best[h.handle].score || 0)) best[h.handle] = h;
+    });
+    return Object.values(best).sort((a, b) => (b.score || 0) - (a.score || 0));
+  } catch (e) { return []; }
+}
+function saveScore() {
+  const hs = loadScores();
+  const entry = { handle: S.handle, score: score(), day: S.day, dragon: S.dragonSlain, date: new Date().toISOString().slice(0, 10),
+            level: S.level, weapon: S.weapon, armor: S.armor, gold: S.gold, boon: S.boon, potions: S.potions, smokes: S.smokes };
+  const old = hs.find(h => h.handle === S.handle);
+  if (old) {
+    if (entry.score > old.score) Object.assign(old, entry); // new best run replaces the old one
+    // otherwise the old (better) entry stays — never two rows for one handle
+  } else {
+    hs.push(entry);
+  }
+  hs.sort((a, b) => b.score - a.score);
+  store.set('dialup-dragon-hiscores', JSON.stringify(hs.slice(0, 5)));
+}
+function logoffScreen() {
+  saveScore();
+  const rows = boardRows(combinedBoard());
+  const nextDay = () => {
+    S.day++; S.fights = 12; S.hp = S.maxHp; S.flirtedToday = false; S.buffAtk = 0; S.specialReady = true; // sleeping overnight counts as rest
+    shiftRivals(); // the other callers played too — the board moves
+    hubScreen('Day ' + S.day + '. The sun rises. The modem dials. The forest waits. (The rivals played overnight — check the board.)');
+  };
+  show('<pre class="center big">YOU LOG OFF</pre>' +
+    '<p class="center">The modem screeches its goodbye. The tavern dims.<br>Day ' + S.day + ' ends. The leaderboard updates itself in glowing amber.</p>' +
+    '<div class="box"><b>YOUR RUN — DAY ' + S.day + '</b><br>' +
+    'HANDLE: ' + esc(S.handle) + ' · LEVEL ' + S.level + ' · KILLS ' + S.kills + ' · GOLD ' + S.gold +
+    (S.dragonSlain ? ' · <b>DRAGON SLAIN!</b>' : '') + '<br><span class="win">SCORE: ' + score() + '</span></div>' +
+    '<div class="box"><b>— LEADERBOARD —</b><pre>' + (rows || 'No runs yet. Make history.') + '</pre><span class="tiny">Rivals are other BBS callers. Their scores drift each day — climb past them.</span></div>' +
+    btn('1', 'PLAY AGAIN TOMORROW — same hero, fresh 12 fights, full HP, right now', nextDay) +
+    btn('2', 'NEW HERO — back to the title screen', () => { clearSave(); S = NEW_CHAR(); riddleBag = []; titleScreen(); }));
+  bindKeys({ '1': nextDay,
+             '2': () => { clearSave(); S = NEW_CHAR(); riddleBag = []; titleScreen(); } });
+}
+
+/* ---------------- boot ---------------- */
+titleScreen();
+</script>
+</body>
+</html>
