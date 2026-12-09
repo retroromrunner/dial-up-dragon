@@ -99,6 +99,11 @@ const MAX_CARRY = 3;
 function gainPotion() { if (S.potions >= MAX_CARRY) return false; S.potions++; return true; }
 function gainSmoke() { if (S.smokes >= MAX_CARRY) return false; S.smokes++; return true; }
 
+/* Charisma price tiers: GOOD CHA>=4, FAIR CHA 2-3, POOR CHA 0-1.
+   Store potion 50/55/60; shady merchant 10 cheaper: 40/45/50. */
+function chaTier() { return S.cha >= 4 ? 0 : S.cha >= 2 ? 1 : 2; }
+const STORE_POT = [50, 55, 60], MERCH_POT = [40, 45, 50];
+
 /* Storage with an in-memory fallback: file:// pages in some browsers
    (and iOS Files-app views) throw on localStorage, but the board,
    rivals and scores must still work for the session. */
@@ -1106,7 +1111,7 @@ function randomEvent() {
       r.opts.map((o, i) => btn(String(i + 1), o)).join(''));
     bindKeys({ '1': () => answer(0), '2': () => answer(1), '3': () => answer(2) });
   } else if (roll === 3) {
-    const price = S.cha >= 4 ? 5 : 8;
+    const price = MERCH_POT[chaTier()];
     const buyPotion = () => {
       if (S.potions >= MAX_CARRY) { eventDone('The merchant eyes your pack. "You\'re already carrying three. I\'m a fence, not a warehouse."'); return; }
       if (S.gold < price) { eventDone('You count your coins. The merchant counts his. You both agree: you are broke.'); return; }
@@ -1238,17 +1243,19 @@ function shopScreen(msg) {
     keys[String(k)] = () => { if (!owned && !worse && S.gold >= price) { S.gold -= price; S.armor = a; sfx('buy'); shopScreen('You strap on the ' + a.name + '. You feel 40% more invincible.'); } else sfx('error'); };
     k++;
   });
-  h += btn(String(k), 'HEALING POTION — 50 gold (heals 30 HP in combat, max 3)', () => {
-    if (S.gold < 50 || S.potions >= MAX_CARRY) { sfx('error'); return; }
-    S.gold -= 50; gainPotion(); sfx('buy'); shopScreen('"Don\'t shake it," the shopkeep says. "It\'s mostly cough syrup." (+1 potion)');
-  }, S.gold < 50 || S.potions >= MAX_CARRY);
-  keys[String(k)] = () => { if (S.gold >= 50 && S.potions < MAX_CARRY) { S.gold -= 50; gainPotion(); sfx('buy'); shopScreen('"Don\'t shake it," the shopkeep says. "It\'s mostly cough syrup." (+1 potion)'); } else sfx('error'); };
+  const potPrice = STORE_POT[chaTier()];
+  const smokePrice = S.cha >= 4 ? 40 : 50;
+  h += btn(String(k), 'HEALING POTION — ' + potPrice + ' gold (heals 30 HP in combat, max 3)', () => {
+    if (S.gold < potPrice || S.potions >= MAX_CARRY) { sfx('error'); return; }
+    S.gold -= potPrice; gainPotion(); sfx('buy'); shopScreen('"Don\'t shake it," the shopkeep says. "It\'s mostly cough syrup." (+1 potion)');
+  }, S.gold < potPrice || S.potions >= MAX_CARRY);
+  keys[String(k)] = () => { if (S.gold >= potPrice && S.potions < MAX_CARRY) { S.gold -= potPrice; gainPotion(); sfx('buy'); shopScreen('"Don\'t shake it," the shopkeep says. "It\'s mostly cough syrup." (+1 potion)'); } else sfx('error'); };
   k++;
-  h += btn(String(k), 'SMOKE BOMB — 50 gold (escape any forest fight, max 3)', () => {
-    if (S.gold < 50 || S.smokes >= MAX_CARRY) { sfx('error'); return; }
-    S.gold -= 50; gainSmoke(); sfx('buy'); shopScreen('"For when discretion is the better part of not dying." (+1 smoke bomb)');
-  }, S.gold < 50 || S.smokes >= MAX_CARRY);
-  keys[String(k)] = () => { if (S.gold >= 50 && S.smokes < MAX_CARRY) { S.gold -= 50; gainSmoke(); sfx('buy'); shopScreen('"For when discretion is the better part of not dying." (+1 smoke bomb)'); } else sfx('error'); };
+  h += btn(String(k), 'SMOKE BOMB — ' + smokePrice + ' gold (escape any forest fight, max 3)', () => {
+    if (S.gold < smokePrice || S.smokes >= MAX_CARRY) { sfx('error'); return; }
+    S.gold -= smokePrice; gainSmoke(); sfx('buy'); shopScreen('"For when discretion is the better part of not dying." (+1 smoke bomb)');
+  }, S.gold < smokePrice || S.smokes >= MAX_CARRY);
+  keys[String(k)] = () => { if (S.gold >= smokePrice && S.smokes < MAX_CARRY) { S.gold -= smokePrice; gainSmoke(); sfx('buy'); shopScreen('"For when discretion is the better part of not dying." (+1 smoke bomb)'); } else sfx('error'); };
   k++;
   h += btn('0', 'BACK TO THE TAVERN MENU', () => hubScreen());
   keys['0'] = () => hubScreen();
