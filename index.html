@@ -568,23 +568,55 @@ const ARTS = {
   witch: ['     /\\', '    ( o.o )', '   /|     |\\', '    |  |  |', '   _|  |_'].join('\n'),
   knight: ['    _____', '   | o o |', '   |__^__|', '   /|___|\\', '  _|     |_'].join('\n'),
   troll: ['   (  .  )', '  (   _   )', '   |     |', '  /|     |\\', '   |_____|'].join('\n'),
+  banshee: ['  ~ (o.o) ~', '   (  ~  )', '    \\|/    ', '     |     '].join('\n'),
+  golem: ['  [=====]', '  [=====]', '  ( o.o )', '   |___|'].join('\n'),
+  hound: ['   /\\ /\\', '  ( o.o )', '  (  >  )', '   |   |'].join('\n'),
+  phantom: ['  . * . * .', '  ( o.o )', '  /|   |\\', '  |  *  |'].join('\n'),
+  demon: ['  ( >.< )', '  /|   |\\', '   |___|', '  _|   |_'].join('\n'),
+  wraith: ['   .--.', '  ( o o )', '   ( ~ )', '  ~  |  ~'].join('\n'),
+  lich: ['   _____', '  | o o |', '  |  ^  |', '  /|___|\\'].join('\n'),
+  elemental: ['  [#####]', '  [#o o#]', '  [#####]', '   |   |'].join('\n'),
+  siren: ['  ~ (o.o) ~', '   \\(   )/', '    |   |', '   ~~~ ~~~'].join('\n'),
+  broodling: ['   /\\___/\\', '  ( o.o )', '  /|   |\\', '   \\___/'].join('\n'),
+  behemoth: ['  _______', ' ( o   o )', '  | ___ |', ' /|     |\\'].join('\n'),
+  sysop: ['   _____', '  | ^ ^ |', '  | ___ |', '  /|   |\\', '  |_____|'].join('\n'),
+  gremlin: ['  /\\', ' (o.o)', ' /| |\\', '  |_|'].join('\n'),
+  specter: ['  .-.', ' (o o)', ' ( $ )', '  \\|/'].join('\n'),
+  bandit: ['  _____', ' | x x |', ' |  -  |', '  /| |\\'].join('\n'),
+  floppy: ['  [=====]', '  [ o o ]', '  [  ^  ]', '  [_____]'].join('\n'),
   dragon: DRAGON_ART
 };
 const ENEMIES = [
-  { name: 'Sewer Rat',       hp: 8,  atk: 2,  xp: 8,  gold: [3, 7],   art: ARTS.rat,    minLvl: 1 },
-  { name: 'Goblin Grifter',  hp: 14, atk: 4,  xp: 12, gold: [6, 12],  art: ARTS.goblin, minLvl: 1 },
-  { name: 'Mimic Chest',     hp: 18, atk: 5,  xp: 15, gold: [15, 30], art: ARTS.mimic,  minLvl: 2 },
-  { name: 'Orc Brute',       hp: 22, atk: 6,  xp: 18, gold: [8, 16],  art: ARTS.orc,    minLvl: 2 },
-  { name: 'Forest Witch',    hp: 20, atk: 7,  xp: 22, gold: [10, 18], art: ARTS.witch,  minLvl: 3, special: 'curse' },
-  { name: 'Dark Knight',     hp: 30, atk: 8,  xp: 25, gold: [12, 22], art: ARTS.knight, minLvl: 3, special: 'bash' },
-  { name: 'Cave Troll',      hp: 42, atk: 10, xp: 35, gold: [15, 28], art: ARTS.troll,  minLvl: 4, special: 'regen' }
+  { name: 'Sewer Rat',       hp: 8,  atk: 2,  xp: 8,  gold: [3, 7],   art: ARTS.rat,    minLvl: 1, maxLvl: 2 },
+  { name: 'Goblin Grifter',  hp: 14, atk: 4,  xp: 12, gold: [6, 12],  art: ARTS.goblin, minLvl: 1, maxLvl: 2 },
+  { name: 'Mimic Chest',     hp: 18, atk: 5,  xp: 15, gold: [15, 30], art: ARTS.mimic,  minLvl: 2, maxLvl: 3 },
+  { name: 'Orc Brute',       hp: 22, atk: 6,  xp: 18, gold: [8, 16],  art: ARTS.orc,    minLvl: 2, maxLvl: 3 },
+  { name: 'Forest Witch',    hp: 20, atk: 7,  xp: 22, gold: [10, 18], art: ARTS.witch,  minLvl: 3, maxLvl: 5, special: 'curse' },
+  { name: 'Dark Knight',     hp: 30, atk: 8,  xp: 25, gold: [12, 22], art: ARTS.knight, minLvl: 3, maxLvl: 5, special: 'bash' },
+  { name: 'Dial-Up Gremlin', hp: 28, atk: 8,  xp: 20, gold: [8, 14],  art: ARTS.gremlin, minLvl: 3, maxLvl: 4 },
+  { name: 'Shareware Specter', hp: 30, atk: 8, xp: 21, gold: [10, 16], art: ARTS.specter, minLvl: 3, maxLvl: 4, special: 'curse' },
+  { name: 'Cave Troll',      hp: 42, atk: 10, xp: 35, gold: [15, 28], art: ARTS.troll,  minLvl: 4, maxLvl: 6, special: 'regen' },
+  { name: 'BBS Bandit',      hp: 38, atk: 9,  xp: 28, gold: [12, 20], art: ARTS.bandit,  minLvl: 4, maxLvl: 5, special: 'bash' },
+  { name: 'Viral Floppy',    hp: 40, atk: 9,  xp: 30, gold: [14, 24], art: ARTS.floppy,  minLvl: 4, maxLvl: 5, special: 'curse' },
+  { name: 'Modem Banshee',   hp: 48, atk: 11, xp: 40, gold: [18, 32], art: ARTS.banshee,   minLvl: 5, maxLvl: 6, special: 'curse' },
+  { name: 'Floppy Golem',    hp: 58, atk: 11, xp: 42, gold: [20, 35], art: ARTS.golem,     minLvl: 5, maxLvl: 6, special: 'bash' },
+  { name: 'Sysop Hound',     hp: 52, atk: 12, xp: 44, gold: [18, 30], art: ARTS.hound,     minLvl: 5, maxLvl: 6 },
+  { name: 'ANSI Phantom',    hp: 60, atk: 13, xp: 50, gold: [22, 38], art: ARTS.phantom,   minLvl: 6, maxLvl: 7, special: 'curse' },
+  { name: 'Baud Demon',      hp: 66, atk: 13, xp: 52, gold: [24, 40], art: ARTS.demon,     minLvl: 6, maxLvl: 7, special: 'bash' },
+  { name: 'Lag Wraith',      hp: 60, atk: 14, xp: 54, gold: [22, 36], art: ARTS.wraith,    minLvl: 6, maxLvl: 7 },
+  { name: 'Corrupted Lich',  hp: 80, atk: 15, xp: 62, gold: [28, 45], art: ARTS.lich,      minLvl: 7, maxLvl: 8, special: 'regen' },
+  { name: 'Firewall Elemental', hp: 88, atk: 15, xp: 64, gold: [26, 44], art: ARTS.elemental, minLvl: 7, maxLvl: 8, special: 'bash' },
+  { name: 'Dial-Tone Siren', hp: 78, atk: 16, xp: 66, gold: [28, 42], art: ARTS.siren,     minLvl: 7, maxLvl: 8, special: 'curse' },
+  { name: 'Dragon Broodling', hp: 96, atk: 17, xp: 78, gold: [32, 55], art: ARTS.broodling, minLvl: 8, maxLvl: 99, special: 'bash' },
+  { name: 'Baud Behemoth',   hp: 108, atk: 17, xp: 82, gold: [35, 60], art: ARTS.behemoth, minLvl: 8, maxLvl: 99, special: 'regen' },
+  { name: 'Grand Sysop',     hp: 100, atk: 18, xp: 85, gold: [40, 70], art: ARTS.sysop,     minLvl: 8, maxLvl: 99, special: 'curse' }
 ];
 const DRAGON = { name: 'THE RED DRAGON', hp: 200, atk: 20, xp: 150, gold: [150, 250], art: ARTS.dragon, minLvl: 5, special: 'fire', fire: 44, isDragon: true };
 
 function enterForest() {
   if (S.fights <= 0) { hubScreen('No fights left today. The forest is closed. Log off and come back tomorrow.'); return; }
   S.fights--;
-  const pool = ENEMIES.filter(e => e.minLvl <= S.level);
+  const pool = ENEMIES.filter(e => e.minLvl <= S.level && S.level <= e.maxLvl);
   const base = pool[rnd(0, pool.length - 1)];
   const e = Object.assign({}, base);
   e.hp += (S.level - 1) * 2; e.atk += Math.floor((S.level - 1) / 2);
@@ -762,7 +794,7 @@ function enemyTurn(freeHit) {
       clog('The curse lands! Your sword arm feels like wet noodles (-2 attack for this fight).'); sfx('hurt');
     } else if (e.special === 'regen') {
       const h = Math.min(6, c.emax - c.ehp); c.ehp += h;
-      clog('The Cave Troll regenerates ' + h + ' HP. Rude.'); sfx('event');
+      clog('The ' + e.name + ' regenerates ' + h + ' HP. Rude.'); sfx('event');
     } else if (e.special === 'cleave') {
       let dmg = Math.max(1, Math.round(e.atk * 2.5) - S.def - S.armor.def);
       if (c.bracing) { dmg = Math.ceil(dmg / 2); clog(rn + ' uses MIGHTY CLEAVE! You braced behind your shield — ' + dmg + ' damage instead of a funeral.'); }
@@ -813,9 +845,9 @@ function enemyTurn(freeHit) {
   if (!freeHit && e.special && c.turn % 3 === 0 && !c.telegraph) {
     c.telegraph = true;
     if (e.special === 'fire') clog('THE RED DRAGON INHALES DEEPLY... its throat glows. Something enormous is coming — BRACE!');
-    else if (e.special === 'bash') clog('The Dark Knight raises his shield high... a SHIELD BASH is coming!');
-    else if (e.special === 'curse') clog('The Forest Witch mutters words that make your fillings ache... a CURSE is coming!');
-    else if (e.special === 'regen') clog('The Cave Troll sniffs the air and starts knitting itself back together...');
+    else if (e.special === 'bash') clog('The ' + e.name + ' rears back... a SHIELD BASH is coming!');
+    else if (e.special === 'curse') clog('The ' + e.name + ' mutters words that make your fillings ache... a CURSE is coming!');
+    else if (e.special === 'regen') clog('The ' + e.name + ' sniffs the air and starts knitting itself back together...');
     else if (e.special === 'cleave') clog(rn + ' raises their ' + (e.weaponName || 'blade') + ' high... a MIGHTY CLEAVE is coming — BRACE!');
     else if (e.special === 'strike') clog(rn + ' melts into the shadows... a SHADOW STRIKE is coming — it never misses!');
     else if (e.special === 'tongue') clog(rn + ' starts talking very, very fast... a SILVER TONGUE is coming — do not listen!');
